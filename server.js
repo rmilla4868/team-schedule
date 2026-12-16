@@ -6,7 +6,11 @@ const fs = require('fs');
 const path = require('path');
 
 const PORT = process.env.PORT || 3000;
-const TZ = process.env.SCHEDULE_TZ || 'America/Chicago';
+const TZ = (() => {
+  const want = (process.env.SCHEDULE_TZ || 'America/Chicago').trim();
+  try { new Intl.DateTimeFormat('en-US', { timeZone: want }); return want; }
+  catch { console.error(`SCHEDULE_TZ "${want}" isn't a real time zone (it should look like America/Chicago). Using America/Chicago.`); return 'America/Chicago'; }
+})();
 const SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 if (!process.env.SESSION_SECRET) console.warn('SESSION_SECRET is not set: everyone will be signed out whenever the app restarts.');
 
