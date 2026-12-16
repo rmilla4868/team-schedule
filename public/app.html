@@ -69,7 +69,7 @@ header p{margin:6px 0 0;color:#b9c4e4;font-size:15px}
 .legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;color:var(--mute);margin-top:10px}
 .legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px}
 .mini{min-height:30px;padding:0 8px;font-size:13px;border-radius:8px}
-.held{margin-top:18px;padding:14px 16px;border-radius:14px;border:2px solid #f0a202;background:light-dark(#fff6df,#2a2008);display:grid;gap:10px}
+.held{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);width:min(560px,calc(100% - 24px));z-index:20;padding:16px;border-radius:14px;border:2px solid #f0a202;background:light-dark(#fff6df,#2a2008);display:grid;gap:10px;box-shadow:0 10px 40px #0006}
 .held ul{margin:6px 0 0;padding-left:20px;font-size:15px}
 header .vw{background:#16295e;border-color:#2c4080}
 header .vw button{color:#fff;min-width:64px;min-height:38px}
@@ -95,8 +95,8 @@ header .vw button.on{background:#fff;color:#0b1f4b}
 </style>
 <main class="wrap">
 <section class="held mgr" id="held" hidden>
-  <div><b>It’s outside business hours.</b> Send today’s updated schedule to Feishu?<ul id="heldList"></ul></div>
-  <div class="acts" style="margin:0"><button class="pri" id="heldSend">Send to Feishu</button><button id="heldSkip">Don’t send</button></div>
+  <div><b>It’s outside business hours. Post to Feishu now?</b><ul id="heldList"></ul></div>
+  <div class="acts" style="margin:0"><button class="pri" id="heldSend">Yes, post now</button><button id="heldSkip">No, send with the next morning post</button></div>
   <p id="heldMsg" class="empty" style="margin:0"></p>
 </section>
 <section class="board" id="multi" hidden><div id="mv"></div></section>
@@ -412,9 +412,10 @@ function render(){
   renderWho();renderItems();renderSugg();renderTeam();preview();renderAdmin();
 }
 function renderHeld(){
-  const h=S.feishu&&S.feishu.held,show=role==='manager'&&h&&h.changes&&h.changes.length;
-  $('#held').hidden=!show;if(!show)return;
-  $('#heldList').innerHTML=h.changes.map(x=>`<li>${esc(x)}</li>`).join('');
+  const ents=Object.values((S.feishu&&S.feishu.held&&S.feishu.held.entries)||{}).filter(e=>!e.deferred).sort((a,b)=>a.at-b.at);
+  const show=role==='manager'&&ents.length>0;
+  $('#held').hidden=!show;$('#heldMsg').textContent='';if(!show)return;
+  $('#heldList').innerHTML=ents.map(e=>`<li>${esc(e.text)}</li>`).join('');
 }
 function renderAdmin(){
   renderHeld();
@@ -437,23 +438,23 @@ const note=t=>{$('#note').textContent=t};
 async function api(method,url,body){
   const r=await fetch(url,{method,headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,credentials:'same-origin'});
   if(r.status===401){location.href='/login';throw new Error('Please sign in.')}
+  lastHeld=r.headers.get('X-Held')==='1';
   const j=await r.json().catch(()=>({}));
   if(!r.ok)throw new Error(j.error||('Error '+r.status));
   return j;
 }
-let heldT=null;const recheck=()=>{clearTimeout(heldT);heldT=setTimeout(()=>load().catch(()=>{}),66000)};
+let lastHeld=false;
+const askIfHeld=()=>{if(lastHeld){lastHeld=false;load().catch(()=>{})}};
 async function put(col,obj){
-  recheck();
   const k=col==='people'?'people':'items',prev=S[k];
   S[k]=S[k].filter(x=>x.id!==obj.id).concat(obj);render();
-  try{const saved=await api('PUT',`/api/${col}/${encodeURIComponent(obj.id)}`,obj);S[k]=S[k].map(x=>x.id===obj.id?saved:x);if(col==='people')await load()}
+  try{const saved=await api('PUT',`/api/${col}/${encodeURIComponent(obj.id)}`,obj);const h=lastHeld;S[k]=S[k].map(x=>x.id===obj.id?saved:x);if(col==='people'||h)await load()}
   catch(e){S[k]=prev;render();note('Could not save: '+e.message);throw e}
 }
 async function del(col,id){
-  recheck();
   const k=col==='people'?'people':'items',prev=S[k];
   S[k]=S[k].filter(x=>x.id!==id);render();
-  try{await api('DELETE',`/api/${col}/${encodeURIComponent(id)}`)}catch(e){S[k]=prev;render();note('Could not delete: '+e.message)}
+  try{await api('DELETE',`/api/${col}/${encodeURIComponent(id)}`);askIfHeld()}catch(e){S[k]=prev;render();note('Could not delete: '+e.message)}
 }
 async function putSettings(){
   render();
@@ -607,7 +608,7 @@ document.addEventListener('click',async e=>{
   else if(b.dataset.rmpw){if(!b.dataset.sure){b.dataset.sure='1';b.textContent='Tap again to remove login';return}try{await api('DELETE',`/api/people/${encodeURIComponent(b.dataset.rmpw)}/password`);await load()}catch(e){note(e.message)}}
   else if(b.id==='addM'){try{await api('POST','/api/managers',{email:$('#mEmail').value,password:$('#mPw').value});$('#mMsg').textContent='Added '+$('#mEmail').value+'.';$('#mEmail').value='';$('#mPw').value='';await load()}catch(e){$('#mMsg').textContent=e.message}}
   else if(b.dataset.rmm){if(!b.dataset.sure){b.dataset.sure='1';b.textContent='Tap again to remove';return}try{await api('DELETE','/api/managers/'+encodeURIComponent(b.dataset.rmm));await load()}catch(e){$('#mMsg').textContent=e.message}}
-  else if(b.id==='heldSend'||b.id==='heldSkip'){const send=b.id==='heldSend';b.disabled=true;try{const r=await api('POST','/api/feishu/held',{send});S.feishu={...S.feishu,held:null};renderHeld();note(r.sent?'Sent the updated schedule to Feishu.':'Okay, not sent.')}catch(e){$('#heldMsg').textContent=e.message}b.disabled=false}
+  else if(b.id==='heldSend'||b.id==='heldSkip'){const send=b.id==='heldSend';b.disabled=true;try{const r=await api('POST','/api/feishu/held',{send});await load();note(r.sent?'Posted the update to Feishu.':'Held. It will be in the next morning post.');setTimeout(()=>note(''),6000)}catch(e){$('#heldMsg').textContent=e.message}b.disabled=false}
   else if(b.id==='fsTest'){b.disabled=true;$('#fsMsg').textContent='Posting…';try{await api('POST','/api/feishu/test',{day});$('#fsMsg').textContent='Posted the schedule for '+parseDay(day).toLocaleDateString(undefined,{weekday:'long',month:'short',day:'numeric'})+' to Feishu.'}catch(e){$('#fsMsg').textContent=e.message}b.disabled=false}
   else if(b.id==='pwGo'){try{await api('POST','/api/password',{current:$('#pwCur').value,next:$('#pwNew').value});$('#pwCur').value='';$('#pwNew').value='';$('#pwMsg').textContent='Password changed.'}catch(e){$('#pwMsg').textContent=e.message}}
   else if(b.id==='logout'){try{await api('POST','/api/logout',{})}catch(e){}location.href='/login'}

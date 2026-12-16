@@ -223,14 +223,14 @@ app.put('/api/people/:id', need('manager'), wrap(async (req, res) => {
     if (u && u.role === 'member') { await store.del('users', u.email); if (p.email && !(await store.get('users', p.email))) await store.put('users', p.email, { ...u, email: p.email, ver: (u.ver || 1) + 1 }); }
   }
   await store.put('people', p.id, p);
-  notePerson(old, p);
+  if (await notePerson(old, p).catch(() => false)) res.setHeader('X-Held', '1');
   res.json(p);
 }));
 app.delete('/api/people/:id', need('manager'), wrap(async (req, res) => {
   const p = await store.get('people', req.params.id);
   if (p && p.email) { const u = await store.get('users', norm(p.email)); if (u && u.role === 'member') await store.del('users', u.email); }
   await store.del('people', req.params.id);
-  if (p) notePerson(p, null);
+  if (p && await notePerson(p, null).catch(() => false)) res.setHeader('X-Held', '1');
   for (const i of await store.all('items')) if (i.person === req.params.id) await store.del('items', i.id);
   res.json({ ok: true });
 }));
@@ -244,13 +244,13 @@ app.put('/api/items/:id', need('manager'), wrap(async (req, res) => {
   const it = { ...clean(b, ['date', 'person', 'title', 'start', 'end']), repeat: normRep(b.repeat), id: req.params.id };
   const oldIt = await store.get('items', it.id);
   await store.put('items', it.id, it);
-  noteItem(oldIt, it, p);
+  if (await noteItem(oldIt, it, p).catch(() => false)) res.setHeader('X-Held', '1');
   res.json(it);
 }));
 app.delete('/api/items/:id', need('manager'), wrap(async (req, res) => {
   const it = await store.get('items', req.params.id);
   await store.del('items', req.params.id);
-  if (it) noteItem(it, null, await store.get('people', it.person));
+  if (it && await noteItem(it, null, await store.get('people', it.person)).catch(() => false)) res.setHeader('X-Held', '1');
   res.json({ ok: true });
 }));
 app.put('/api/settings', need('manager'), wrap(async (req, res) => {
@@ -381,40 +381,41 @@ app.post('/api/feishu/test', need('manager'), wrap(async (req, res) => {
   const day = /^\d{4}-\d{2}-\d{2}$/.test(req.body.day || '') ? req.body.day : localNow().day;
   try { await sendFeishu(day); res.json({ ok: true }); } catch (e) { res.status(400).json({ error: e.message }); }
 }));
-app.post('/api/feishu/held', need('manager'), wrap(async (req, res) => {
-  const st = await store.get('settings', 'main'), f = st?.feishu || {}, held = f.held;
-  await store.put('settings', 'main', { ...st, feishu: { ...f, held: null } });
-  if (!held || !req.body.send) return res.json({ ok: true, sent: false });
-  try { await sendFeishu(held.day, held.changes); res.json({ ok: true, sent: true }); }
-  catch (e) { await store.put('settings', 'main', { ...(await store.get('settings', 'main')), feishu: { ...f, held } }); res.status(400).json({ error: e.message }); }
-}));
+
 app.get('/api/feishu/preview', need('manager'), wrap(async (req, res) => res.json(await buildCard(req.query.day || localNow().day))));
 
-/* ---------------- posting changes to today ---------------- */
-// Changes are collected for a minute (up to 3 minutes while edits keep coming) and posted as one updated card.
+/* ---------------- posting schedule changes ---------------- */
+// During business hours, changes to today are collected for a minute (up to 3 while edits keep coming)
+// and posted as one updated card. Outside business hours, changes to today or the next workday are held,
+// and the manager is asked right away whether to post now; if not, they go out with the next morning post.
 const pending = new Map(); let pendT = null, pendFirst = 0, seq = 0;
 const span = (a, b) => `${fmt(m(a))}–${fmt(m(b))}`;
-function queue(key, text) {
-  if (text === null) pending.delete(key); else pending.set(key, text);
-  clearTimeout(pendT);
-  if (!pending.size) { pendFirst = 0; return; }
-  if (!pendFirst) pendFirst = Date.now();
-  const d = +process.env.CHANGE_DELAY_MS || 60e3, wait = Math.max(0, Math.min(d, pendFirst + 3 * d - Date.now()));
-  pendT = setTimeout(flushChanges, wait);
+const addDays = (d, n) => new Date(Date.parse(d + 'T12:00:00Z') + n * 864e5).toISOString().slice(0, 10);
+const wdOf = d => new Date(d + 'T12:00:00Z').getUTCDay(); // 0 Sun .. 6 Sat
+const dayName = d => new Date(d + 'T12:00:00Z').toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric', timeZone: 'UTC' });
+function postDays(f) { // can the morning post run on day d?
+  return d => !(f.weekdaysOnly && (wdOf(d) === 0 || wdOf(d) === 6));
 }
-function noteItem(oldIt, it, p) {
-  const today = localNow().day, name = p ? p.name : 'Someone';
-  const was = oldIt && occurs(oldIt, today), now = it && occurs(it, today), key = 'item:' + (it || oldIt).id;
-  const prev = pending.get(key);
-  if (!was && !now) return;
-  if (!was && now) return queue(key, `Added: ${it.title} for ${name}, ${span(it.start, it.end)}`);
-  if (was && !now) return queue(key, prev && prev.startsWith('Added:') ? null : `Removed: ${name}’s ${oldIt.title} (${span(oldIt.start, oldIt.end)})`);
-  if (oldIt.start !== it.start || oldIt.end !== it.end || oldIt.title !== it.title || oldIt.person !== it.person)
-    return queue(key, prev && prev.startsWith('Added:') ? `Added: ${it.title} for ${name}, ${span(it.start, it.end)}` : `Changed: ${name}’s ${it.title} is now ${span(it.start, it.end)} (was ${span(oldIt.start, oldIt.end)})`);
+function windowState(st) {
+  const f = st?.feishu || {}, n = localNow(), ok = postDays(f);
+  const open = ok(n.day) && n.hm >= (f.time || '06:45') && n.hm < (st?.close || '15:30');
+  let next = ok(n.day) && n.hm < (f.time || '06:45') ? n.day : addDays(n.day, 1);
+  for (let i = 0; i < 7 && !ok(next); i++) next = addDays(next, 1);
+  return { open, today: n.day, next, f };
 }
-function notePerson(a, b) {
-  if (!a && b) return queue('person:' + b.id + ':new', `Added ${b.name} to the schedule (${span(b.start, b.end)})`);
-  if (a && !b) return queue('person:' + a.id + ':' + (++seq), `Removed ${a.name} from the schedule`);
+function itemText(oldIt, it, p, d, today, prevText) {
+  const name = p ? p.name : 'Someone', was = !!oldIt && occurs(oldIt, d), now = !!it && occurs(it, d);
+  const when = d === today ? '' : ` on ${dayName(d)}`;
+  if (!was && !now) return undefined;
+  if (!was && now) return `Added: ${it.title} for ${name}${when}, ${span(it.start, it.end)}`;
+  if (was && !now) return prevText && prevText.startsWith('Added:') ? null : `Removed: ${name}’s ${oldIt.title}${when} (${span(oldIt.start, oldIt.end)})`;
+  if (oldIt.start === it.start && oldIt.end === it.end && oldIt.title === it.title && oldIt.person === it.person) return undefined;
+  if (prevText && prevText.startsWith('Added:')) return `Added: ${it.title} for ${name}${when}, ${span(it.start, it.end)}`;
+  return `Changed: ${name}’s ${it.title}${when} is now ${span(it.start, it.end)} (was ${span(oldIt.start, oldIt.end)})`;
+}
+function personText(a, b) {
+  if (!a && b) return `Added ${b.name} to the schedule (${span(b.start, b.end)})`;
+  if (a && !b) return `Removed ${a.name} from the schedule`;
   const out = [];
   if (a.start !== b.start || a.end !== b.end) out.push(`shift is now ${span(b.start, b.end)} (was ${span(a.start, a.end)})`);
   if (a.team !== b.team) out.push('moved to another team');
@@ -427,26 +428,71 @@ function notePerson(a, b) {
   }
   for (const g of gone) out.push(`${(g.label || LABEL[g.type] || g.type).toLowerCase()} at ${span(g.start, g.end)} removed`);
   if (a.name !== b.name) out.push(`renamed from ${a.name}`);
-  if (out.length) queue('person:' + b.id + ':' + (++seq), `${b.name}: ${out.join('; ')}`);
+  return out.length ? `${b.name}: ${out.join('; ')}` : undefined;
+}
+const heldOf = f => (f.held && f.held.entries) || {};
+async function hold(st, list) { // list of [key, day, text|null]
+  const f = st.feishu || {}, entries = { ...heldOf(f) };
+  for (const [key, day, text] of list) {
+    if (text === null) delete entries[key];
+    else entries[key] = { day, text, deferred: false, at: Date.now() };
+  }
+  await store.put('settings', 'main', { ...st, feishu: { ...f, held: { entries } } });
+  return Object.values(entries).some(e => !e.deferred);
+}
+async function noteItem(oldIt, it, p) {
+  const st = await store.get('settings', 'main'), w = windowState(st), id = (it || oldIt).id;
+  if (!process.env.FEISHU_WEBHOOK || !w.f.enabled || w.f.postChanges === false) return false;
+  if (w.open) {
+    const key = 'item:' + id, t = itemText(oldIt, it, p, w.today, w.today, pending.get(key));
+    if (t !== undefined) queue(key, t);
+    return false;
+  }
+  const list = [], ents = heldOf(w.f);
+  for (const d of [...new Set([w.today, w.next])]) {
+    const key = 'item:' + id + ':' + d, t = itemText(oldIt, it, p, d, w.today, ents[key]?.text);
+    if (t !== undefined) list.push([key, d, t]);
+  }
+  return list.length ? hold(st, list) : false;
+}
+async function notePerson(a, b) {
+  const st = await store.get('settings', 'main'), w = windowState(st), t = personText(a, b);
+  if (t === undefined || !process.env.FEISHU_WEBHOOK || !w.f.enabled || w.f.postChanges === false) return false;
+  const id = (b || a).id;
+  if (w.open) { queue('person:' + id + ':' + (++seq), t); return false; }
+  return hold(st, [['person:' + id + ':' + (++seq), w.next, t]]);
+}
+function queue(key, text) {
+  if (text === null) pending.delete(key); else pending.set(key, text);
+  clearTimeout(pendT);
+  if (!pending.size) { pendFirst = 0; return; }
+  if (!pendFirst) pendFirst = Date.now();
+  const d = +process.env.CHANGE_DELAY_MS || 60e3, wait = Math.max(0, Math.min(d, pendFirst + 3 * d - Date.now()));
+  pendT = setTimeout(flushChanges, wait);
 }
 async function flushChanges() {
   const changes = [...pending.values()]; pending.clear(); pendFirst = 0;
   if (!changes.length) return;
-  try {
-    const st = await store.get('settings', 'main'), f = st?.feishu || {}, n = localNow();
-    if (!process.env.FEISHU_WEBHOOK || !f.enabled || f.postChanges === false) return;
-    const offDay = f.weekdaysOnly && (n.wd === 'Sat' || n.wd === 'Sun');
-    if (offDay || n.hm < (f.time || '06:45') || n.hm >= (st.close || '15:30')) {
-      // outside business hours: hold the changes and let a manager decide in the app
-      const prev = f.held && f.held.day === n.day ? f.held.changes : [];
-      await store.put('settings', 'main', { ...st, feishu: { ...f, held: { day: n.day, changes: [...prev, ...changes].slice(-30) } } });
-      console.log('Held ' + changes.length + ' change(s) for a manager to send or skip');
-      return;
-    }
-    await sendFeishu(n.day, changes);
-    console.log('Posted ' + changes.length + ' change(s) to Feishu');
-  } catch (e) { console.error('Posting changes failed:', e.message); }
+  try { await sendFeishu(localNow().day, changes); console.log('Posted ' + changes.length + ' change(s) to Feishu'); }
+  catch (e) { console.error('Posting changes failed:', e.message); }
 }
+// Manager's answer to "Post to Feishu now?"
+app.post('/api/feishu/held', need('manager'), wrap(async (req, res) => {
+  const st = await store.get('settings', 'main'), f = st?.feishu || {}, entries = heldOf(f);
+  if (!req.body.send) { // hold for the next morning post
+    for (const k in entries) entries[k] = { ...entries[k], deferred: true };
+    await store.put('settings', 'main', { ...st, feishu: { ...f, held: { entries } } });
+    return res.json({ ok: true, sent: false });
+  }
+  const byDay = {};
+  for (const e of Object.values(entries)) (byDay[e.day] = byDay[e.day] || []).push(e.text);
+  try {
+    for (const [d, list] of Object.entries(byDay).sort()) await sendFeishu(d, list);
+    const s2 = await store.get('settings', 'main');
+    await store.put('settings', 'main', { ...s2, feishu: { ...s2.feishu, held: null } });
+    res.json({ ok: true, sent: true });
+  } catch (e) { res.status(400).json({ error: e.message }); }
+}));
 
 async function tick() {
   try {
@@ -454,13 +500,15 @@ async function tick() {
     if (!f || !f.enabled || !process.env.FEISHU_WEBHOOK) return;
     const n = localNow();
     if (f.weekdaysOnly && (n.wd === 'Sat' || n.wd === 'Sun')) return;
-    if (f.held && f.held.day !== n.day) await store.put('settings', 'main', { ...st, feishu: { ...f, held: null } });
     if (n.hm < (f.time || '06:45') || f.lastSent === n.day) return;
     // only send within 2 hours of the set time, so a restart late in the day doesn't post a stale schedule
     if (m(n.hm) - m(f.time || '06:45') > 120) return;
-    await store.put('settings', 'main', { ...st, feishu: { ...f, lastSent: n.day, held: null } });
+    // held changes for today go out with the morning post; older ones no longer matter
+    const entries = heldOf(f), changes = Object.values(entries).filter(e => e.day === n.day).sort((a, b) => a.at - b.at).map(e => e.text);
+    const keep = Object.fromEntries(Object.entries(entries).filter(([, e]) => e.day > n.day));
+    await store.put('settings', 'main', { ...st, feishu: { ...f, lastSent: n.day, held: { entries: keep } } });
     let err = '';
-    try { await sendFeishu(n.day); console.log('Posted schedule to Feishu for ' + n.day); } catch (e) { err = e.message; console.error('Feishu post failed:', err); }
+    try { await sendFeishu(n.day, changes.length ? changes : undefined); console.log('Posted schedule to Feishu for ' + n.day); } catch (e) { err = e.message; console.error('Feishu post failed:', err); }
     const s2 = await store.get('settings', 'main');
     await store.put('settings', 'main', { ...s2, feishu: { ...s2.feishu, lastResult: err ? `Failed on ${n.day}: ${err}` : `Posted ${n.day} at ${n.hm}` } });
   } catch (e) { console.error('Feishu check failed:', e.message); }
