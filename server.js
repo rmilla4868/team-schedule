@@ -1,0 +1,354 @@
+// Team schedule — server for Railway (or any Node host).
+// Saves to Postgres when DATABASE_URL is set, otherwise to data.json (for local testing only).
+const express = require('express');
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+
+const PORT = process.env.PORT || 3000;
+const TZ = process.env.SCHEDULE_TZ || 'America/Chicago';
+const SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+if (!process.env.SESSION_SECRET) console.warn('SESSION_SECRET is not set: everyone will be signed out whenever the app restarts.');
+
+/* ---------------- storage: one table of JSON documents ---------------- */
+let store;
+if (process.env.DATABASE_URL) {
+  const { Pool } = require('pg');
+  const pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: process.env.PGSSL === 'off' ? false : (process.env.DATABASE_URL.includes('railway.internal') ? false : { rejectUnauthorized: false }) });
+  store = {
+    async init() { await pool.query('CREATE TABLE IF NOT EXISTS docs (col TEXT NOT NULL, id TEXT NOT NULL, data JSONB NOT NULL, PRIMARY KEY (col, id))'); },
+    async all(col) { return (await pool.query('SELECT data FROM docs WHERE col=$1', [col])).rows.map(r => r.data); },
+    async get(col, id) { const r = await pool.query('SELECT data FROM docs WHERE col=$1 AND id=$2', [col, id]); return r.rows[0] ? r.rows[0].data : null; },
+    async put(col, id, data) { await pool.query('INSERT INTO docs (col,id,data) VALUES ($1,$2,$3) ON CONFLICT (col,id) DO UPDATE SET data=EXCLUDED.data', [col, id, data]); },
+    async del(col, id) { await pool.query('DELETE FROM docs WHERE col=$1 AND id=$2', [col, id]); },
+  };
+} else {
+  const file = process.env.DATA_FILE || path.join(__dirname, 'data.json');
+  let db = {};
+  const save = () => fs.writeFileSync(file, JSON.stringify(db));
+  store = {
+    async init() { if (fs.existsSync(file)) db = JSON.parse(fs.readFileSync(file, 'utf8')); console.warn('No DATABASE_URL: saving to ' + file + ' (fine for testing, not for Railway).'); },
+    async all(col) { return Object.values(db[col] || {}); },
+    async get(col, id) { return (db[col] || {})[id] || null; },
+    async put(col, id, data) { (db[col] = db[col] || {})[id] = data; save(); },
+    async del(col, id) { if (db[col]) delete db[col][id]; save(); },
+  };
+}
+
+/* ---------------- passwords and sessions ---------------- */
+const norm = e => String(e || '').trim().toLowerCase();
+function hashPw(pw) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  return salt + ':' + crypto.scryptSync(String(pw), salt, 64).toString('hex');
+}
+function checkPw(pw, stored) {
+  if (!stored) return false;
+  const [salt, h] = stored.split(':');
+  const a = Buffer.from(h, 'hex'), b = crypto.scryptSync(String(pw), salt, 64);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+const sign = v => crypto.createHmac('sha256', SECRET).update(v).digest('base64url');
+function makeCookie(email, ver) {
+  const v = Buffer.from(JSON.stringify({ e: email, v: ver, x: Date.now() + 30 * 864e5 })).toString('base64url');
+  return v + '.' + sign(v);
+}
+function readCookie(req) {
+  const m = /(?:^|;\s*)sid=([^;]+)/.exec(req.headers.cookie || '');
+  if (!m) return null;
+  const [v, s] = m[1].split('.');
+  if (!v || !s) return null;
+  const good = Buffer.from(sign(v)), got = Buffer.from(s);
+  if (good.length !== got.length || !crypto.timingSafeEqual(good, got)) return null;
+  try { const o = JSON.parse(Buffer.from(v, 'base64url').toString()); return o.x > Date.now() ? o : null; } catch { return null; }
+}
+const secure = process.env.NODE_ENV === 'production' || !!process.env.RAILWAY_ENVIRONMENT;
+const setCookie = (res, val, age) => res.setHeader('Set-Cookie', `sid=${val}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${age}${secure ? '; Secure' : ''}`);
+
+/* ---------------- first run: starting data ---------------- */
+async function seed() {
+  if (!(await store.get('settings', 'main'))) {
+    await store.put('settings', 'main', {
+      open: '07:30', close: '15:30', minCov: 2,
+      teams: [{ id: 'en', name: 'English', target: 2 }, { id: 'zh', name: 'Mandarin', target: 2 }],
+      feishu: { enabled: true, time: '06:45', weekdaysOnly: true, lastSent: '' },
+    });
+    const E = ['email', '07:00', '07:30'];
+    const P = [
+      ['payton', 'Payton', 'en', [E, ['break', '09:30', '09:45'], ['lunch', '11:00', '11:30'], ['break', '14:00', '14:15']]],
+      ['robert', 'Robert', 'en', [E, ['break', '10:30', '10:45'], ['lunch', '12:00', '12:30'], ['break', '14:15', '14:30']]],
+      ['anthony', 'Anthony', 'en', [E, ['break', '08:45', '09:00'], ['lunch', '13:00', '13:30'], ['break', '14:45', '15:00']]],
+      ['helen', 'Helen', 'zh', [E, ['break', '09:30', '09:45'], ['lunch', '11:30', '12:00'], ['break', '13:30', '13:45']]],
+      ['haven', 'Haven', 'zh', [E, ['break', '09:00', '09:15'], ['lunch', '12:00', '12:30'], ['break', '14:00', '14:15']]],
+      ['elena', 'Elena', 'zh', [E, ['break', '10:15', '10:30'], ['lunch', '12:30', '13:00'], ['break', '14:45', '15:00']]],
+    ];
+    let i = 0;
+    for (const [id, name, team, b] of P) await store.put('people', id, { id, name, team, email: '', order: ++i, start: '07:00', end: '15:30', blocks: b.map(([type, start, end]) => ({ type, start, end })) });
+    console.log('Loaded the starting schedule.');
+  }
+  const ae = norm(process.env.ADMIN_EMAIL), ap = process.env.ADMIN_PASSWORD;
+  if (ae && ap) {
+    const u = await store.get('users', ae);
+    if (!u || u.role !== 'manager') { await store.put('users', ae, { email: ae, role: 'manager', pw: hashPw(ap), ver: 1 }); console.log('Manager account ready: ' + ae); }
+  }
+}
+
+/* ---------------- app ---------------- */
+const app = express();
+app.disable('x-powered-by');
+app.use(express.json({ limit: '200kb' }));
+app.use((req, res, next) => { res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('X-Frame-Options', 'DENY'); res.setHeader('Referrer-Policy', 'same-origin'); next(); });
+
+// mutations must be JSON (stops cross-site form posts)
+app.use('/api', (req, res, next) => {
+  if (req.method !== 'GET' && !req.is('application/json')) return res.status(415).json({ error: 'JSON only' });
+  next();
+});
+
+async function who(req) {
+  const c = readCookie(req);
+  if (!c) return null;
+  const u = await store.get('users', c.e);
+  if (!u || (u.ver || 1) !== c.v) return null;
+  return u;
+}
+const need = role => async (req, res, next) => {
+  const u = await who(req);
+  if (!u) return res.status(401).json({ error: 'Please sign in.' });
+  if (role === 'manager' && u.role !== 'manager') return res.status(403).json({ error: 'Managers only.' });
+  req.user = u; next();
+};
+const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+const tries = new Map();
+app.post('/api/login', wrap(async (req, res) => {
+  const ip = req.headers['x-forwarded-for']?.split(',')[0] || req.socket.remoteAddress;
+  const t = tries.get(ip) || { n: 0, at: Date.now() };
+  if (Date.now() - t.at > 15 * 60e3) { t.n = 0; t.at = Date.now(); }
+  if (t.n >= 10) return res.status(429).json({ error: 'Too many tries. Wait 15 minutes.' });
+  const email = norm(req.body.email), u = await store.get('users', email);
+  if (!u || !checkPw(req.body.password || '', u.pw)) { t.n++; tries.set(ip, t); return res.status(401).json({ error: 'Wrong email or password.' }); }
+  tries.delete(ip);
+  setCookie(res, makeCookie(email, u.ver || 1), 30 * 86400);
+  res.json({ ok: true });
+}));
+app.post('/api/logout', (req, res) => { setCookie(res, '', 0); res.json({ ok: true }); });
+
+app.get('/api/me', wrap(async (req, res) => {
+  const u = await who(req);
+  if (!u) return res.status(401).json({ error: 'Please sign in.' });
+  res.json({ email: u.email, role: u.role });
+}));
+
+app.post('/api/password', need(), wrap(async (req, res) => {
+  const { current, next: nw } = req.body;
+  if (!checkPw(current || '', req.user.pw)) return res.status(400).json({ error: 'Current password is wrong.' });
+  if (String(nw || '').length < 8) return res.status(400).json({ error: 'Use at least 8 characters.' });
+  const u = { ...req.user, pw: hashPw(nw), ver: (req.user.ver || 1) + 1 };
+  await store.put('users', u.email, u);
+  setCookie(res, makeCookie(u.email, u.ver), 30 * 86400);
+  res.json({ ok: true });
+}));
+
+// Everything a viewer may see. Members only ever get their own person and items.
+app.get('/api/state', need(), wrap(async (req, res) => {
+  const [people, items, settings, users] = await Promise.all([store.all('people'), store.all('items'), store.get('settings', 'main'), store.all('users')]);
+  if (req.user.role === 'manager') {
+    const { feishu = {} } = settings || {};
+    return res.json({
+      role: 'manager', people, items, settings,
+      logins: users.filter(u => u.role === 'member').map(u => u.email),
+      managers: users.filter(u => u.role === 'manager').map(u => u.email),
+      feishuReady: !!process.env.FEISHU_WEBHOOK, feishu,
+    });
+  }
+  const me = people.find(p => norm(p.email) === req.user.email);
+  res.json({
+    role: 'member',
+    people: me ? [me] : [],
+    items: me ? items.filter(i => i.person === me.id) : [],
+    settings: { open: settings?.open, close: settings?.close },
+  });
+}));
+
+const clean = (o, keys) => Object.fromEntries(keys.filter(k => o[k] !== undefined).map(k => [k, o[k]]));
+const okId = id => /^[A-Za-z0-9_-]{1,64}$/.test(id);
+const okT = t => /^\d{2}:\d{2}$/.test(t);
+
+app.put('/api/people/:id', need('manager'), wrap(async (req, res) => {
+  if (!okId(req.params.id)) return res.status(400).json({ error: 'Bad id' });
+  const b = req.body;
+  if (!okT(b.start) || !okT(b.end) || !Array.isArray(b.blocks)) return res.status(400).json({ error: 'Bad schedule' });
+  const p = { ...clean(b, ['name', 'team', 'email', 'order', 'start', 'end']), id: req.params.id, email: norm(b.email),
+    blocks: b.blocks.filter(x => okT(x.start) && okT(x.end)).map(x => clean(x, ['type', 'start', 'end', 'label'])) };
+  const old = await store.get('people', p.id);
+  // if a person's email changes, move their login with it
+  if (old && norm(old.email) && norm(old.email) !== p.email) {
+    const u = await store.get('users', norm(old.email));
+    if (u && u.role === 'member') { await store.del('users', u.email); if (p.email && !(await store.get('users', p.email))) await store.put('users', p.email, { ...u, email: p.email, ver: (u.ver || 1) + 1 }); }
+  }
+  await store.put('people', p.id, p);
+  res.json(p);
+}));
+app.delete('/api/people/:id', need('manager'), wrap(async (req, res) => {
+  const p = await store.get('people', req.params.id);
+  if (p && p.email) { const u = await store.get('users', norm(p.email)); if (u && u.role === 'member') await store.del('users', u.email); }
+  await store.del('people', req.params.id);
+  for (const i of await store.all('items')) if (i.person === req.params.id) await store.del('items', i.id);
+  res.json({ ok: true });
+}));
+app.put('/api/items/:id', need('manager'), wrap(async (req, res) => {
+  const b = req.body;
+  if (!okId(req.params.id) || !okT(b.start) || !okT(b.end) || !/^\d{4}-\d{2}-\d{2}$/.test(b.date)) return res.status(400).json({ error: 'Bad item' });
+  const people = await store.all('people'), p = people.find(x => x.id === b.person);
+  if (!p) return res.status(400).json({ error: 'Unknown person' });
+  const m = t => +t.slice(0, 2) * 60 + +t.slice(3);
+  if ((p.blocks || []).some(x => x.type === 'lunch' && m(b.start) < m(x.end) && m(x.start) < m(b.end))) return res.status(400).json({ error: 'That overlaps a lunch. Lunches can’t be moved.' });
+  const it = { ...clean(b, ['date', 'person', 'title', 'start', 'end']), repeat: !!b.repeat, id: req.params.id };
+  await store.put('items', it.id, it);
+  res.json(it);
+}));
+app.delete('/api/items/:id', need('manager'), wrap(async (req, res) => { await store.del('items', req.params.id); res.json({ ok: true }); }));
+app.put('/api/settings', need('manager'), wrap(async (req, res) => {
+  const old = (await store.get('settings', 'main')) || {};
+  const b = req.body, s = { ...old };
+  if (okT(b.open || '')) s.open = b.open;
+  if (okT(b.close || '')) s.close = b.close;
+  if (b.minCov !== undefined) s.minCov = Math.max(0, +b.minCov || 0);
+  if (Array.isArray(b.teams)) s.teams = b.teams.map(t => ({ id: String(t.id).slice(0, 64), name: String(t.name || 'Team').slice(0, 60), target: Math.max(0, +t.target || 0) }));
+  if (b.feishu) s.feishu = { ...(old.feishu || {}), enabled: !!b.feishu.enabled, time: okT(b.feishu.time || '') ? b.feishu.time : (old.feishu?.time || '06:45'), weekdaysOnly: !!b.feishu.weekdaysOnly };
+  await store.put('settings', 'main', s);
+  res.json(s);
+}));
+
+// Logins for team members: their work email + a password the manager sets
+app.post('/api/people/:id/password', need('manager'), wrap(async (req, res) => {
+  const p = await store.get('people', req.params.id);
+  if (!p || !p.email) return res.status(400).json({ error: 'Add their work email first.' });
+  if (String(req.body.password || '').length < 8) return res.status(400).json({ error: 'Use at least 8 characters.' });
+  const ex = await store.get('users', p.email);
+  if (ex && ex.role === 'manager') return res.status(400).json({ error: 'That email is a manager login.' });
+  await store.put('users', p.email, { email: p.email, role: 'member', pw: hashPw(req.body.password), ver: (ex?.ver || 0) + 1 });
+  res.json({ ok: true });
+}));
+app.delete('/api/people/:id/password', need('manager'), wrap(async (req, res) => {
+  const p = await store.get('people', req.params.id);
+  if (p && p.email) { const u = await store.get('users', p.email); if (u && u.role === 'member') await store.del('users', p.email); }
+  res.json({ ok: true });
+}));
+app.post('/api/managers', need('manager'), wrap(async (req, res) => {
+  const email = norm(req.body.email);
+  if (!/^[^@\s]+@[^@\s]+$/.test(email)) return res.status(400).json({ error: 'Enter an email.' });
+  if (String(req.body.password || '').length < 8) return res.status(400).json({ error: 'Use at least 8 characters.' });
+  const ex = await store.get('users', email);
+  await store.put('users', email, { email, role: 'manager', pw: hashPw(req.body.password), ver: (ex?.ver || 0) + 1 });
+  res.json({ ok: true });
+}));
+app.delete('/api/managers/:email', need('manager'), wrap(async (req, res) => {
+  const email = norm(req.params.email);
+  if (email === req.user.email) return res.status(400).json({ error: 'You can’t remove yourself.' });
+  const u = await store.get('users', email);
+  if (u && u.role === 'manager') await store.del('users', email);
+  res.json({ ok: true });
+}));
+
+/* ---------------- Feishu daily post ---------------- */
+const m = t => +t.slice(0, 2) * 60 + +t.slice(3);
+const fmt = x => { let h = Math.floor(x / 60), mm = x % 60; const ap = h >= 12 ? 'PM' : 'AM'; h = h % 12 || 12; return h + ':' + String(mm).padStart(2, '0') + ' ' + ap; };
+const LABEL = { email: 'Email', phones: 'Phones', break: 'Break', lunch: 'Lunch', other: 'Other' };
+const ICON = { email: '🟨', phones: '🟦', break: '🟥', lunch: '🟫', task: '🟪', other: '⬜' };
+function stat(p, t, items) {
+  if (t < m(p.start) || t >= m(p.end)) return null;
+  for (const b of p.blocks || []) if (b.type === 'lunch' && t >= m(b.start) && t < m(b.end)) return { type: 'lunch', label: b.label || 'Lunch' };
+  for (const i of items) if (i.person === p.id && t >= m(i.start) && t < m(i.end)) return { type: 'task', label: i.title };
+  for (const b of p.blocks || []) if (t >= m(b.start) && t < m(b.end)) return { type: b.type, label: b.label || LABEL[b.type] || b.type };
+  return { type: 'phones', label: 'Phones' };
+}
+function segs(p, items) {
+  const out = [];
+  for (let t = m(p.start); t < m(p.end); t += 15) {
+    const s = stat(p, t, items), l = out[out.length - 1];
+    if (l && l.type === s.type && l.label === s.label && l.e === t) l.e = t + 15; else out.push({ ...s, s: t, e: t + 15 });
+  }
+  return out;
+}
+const esc = s => String(s).replace(/[<>&]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c]));
+function localNow() {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', weekday: 'short' }).formatToParts(new Date()).map(p => [p.type, p.value]));
+  return { day: `${parts.year}-${parts.month}-${parts.day}`, hm: `${parts.hour}:${parts.minute}`, wd: parts.weekday };
+}
+async function buildCard(day) {
+  const [people, all, st] = await Promise.all([store.all('people'), store.all('items'), store.get('settings', 'main')]);
+  const items = all.filter(i => i.date === day || (i.repeat && i.date <= day));
+  const teams = st?.teams || [], ids = new Set(teams.map(t => t.id));
+  people.sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
+  const groups = teams.map(t => ({ ...t, people: people.filter(p => p.team === t.id) }));
+  const rest = people.filter(p => !ids.has(p.team));
+  if (rest.length) groups.push({ name: teams.length ? 'No team' : 'Team', people: rest });
+  const d = new Date(day + 'T12:00:00Z');
+  const title = 'Schedule for ' + d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' });
+  const els = [{ tag: 'div', text: { tag: 'lark_md', content: '🟨 Email  🟦 Phones  🟥 Break  🟫 Lunch  🟪 Added\nEach square is 30 minutes.' } }];
+  for (const g of groups.filter(g => g.people.length)) {
+    els.push({ tag: 'hr' });
+    els.push({ tag: 'div', text: { tag: 'lark_md', content: `**${esc(g.name)}**` } });
+    for (const p of g.people) {
+      let bar = '';
+      for (let t = m(p.start); t < m(p.end); t += 30) {
+        const a = stat(p, t, items), b = t + 15 < m(p.end) ? stat(p, t + 15, items) : a;
+        bar += ICON[(a.type !== 'phones' ? a : b).type] || ICON.other;
+      }
+      const list = segs(p, items).filter(s => s.type !== 'phones').map(s => s.type === 'task'
+        ? `<font color='red'>**${fmt(s.s)} ${esc(s.label)}**</font>`
+        : `${fmt(s.s)} ${esc(s.label)}`).join(' · ');
+      els.push({ tag: 'div', text: { tag: 'lark_md', content: `**${esc(p.name)}**  ${fmt(m(p.start))}–${fmt(m(p.end))}\n${bar}\n${list || 'Phones all day'}` } });
+    }
+  }
+  if (process.env.APP_URL) els.push({ tag: 'action', actions: [{ tag: 'button', type: 'primary', text: { tag: 'plain_text', content: 'Open the schedule' }, url: process.env.APP_URL }] });
+  return { config: { wide_screen_mode: true }, header: { template: 'blue', title: { tag: 'plain_text', content: title } }, elements: els };
+}
+async function sendFeishu(day) {
+  const url = process.env.FEISHU_WEBHOOK;
+  if (!url) throw new Error('FEISHU_WEBHOOK is not set in Railway.');
+  const body = { msg_type: 'interactive', card: await buildCard(day) };
+  if (process.env.FEISHU_SECRET) {
+    const ts = Math.floor(Date.now() / 1000).toString();
+    body.timestamp = ts;
+    body.sign = crypto.createHmac('sha256', ts + '\n' + process.env.FEISHU_SECRET).update('').digest('base64');
+  }
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || (j.code && j.code !== 0)) throw new Error('Feishu said: ' + (j.msg || r.status));
+  return j;
+}
+app.post('/api/feishu/test', need('manager'), wrap(async (req, res) => {
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(req.body.day || '') ? req.body.day : localNow().day;
+  try { await sendFeishu(day); res.json({ ok: true }); } catch (e) { res.status(400).json({ error: e.message }); }
+}));
+app.get('/api/feishu/preview', need('manager'), wrap(async (req, res) => res.json(await buildCard(req.query.day || localNow().day))));
+
+async function tick() {
+  try {
+    const st = await store.get('settings', 'main'), f = st?.feishu;
+    if (!f || !f.enabled || !process.env.FEISHU_WEBHOOK) return;
+    const n = localNow();
+    if (f.weekdaysOnly && (n.wd === 'Sat' || n.wd === 'Sun')) return;
+    if (n.hm < (f.time || '06:45') || f.lastSent === n.day) return;
+    // only send within 2 hours of the set time, so a restart late in the day doesn't post a stale schedule
+    if (m(n.hm) - m(f.time || '06:45') > 120) return;
+    await store.put('settings', 'main', { ...st, feishu: { ...f, lastSent: n.day } });
+    let err = '';
+    try { await sendFeishu(n.day); console.log('Posted schedule to Feishu for ' + n.day); } catch (e) { err = e.message; console.error('Feishu post failed:', err); }
+    const s2 = await store.get('settings', 'main');
+    await store.put('settings', 'main', { ...s2, feishu: { ...s2.feishu, lastResult: err ? `Failed on ${n.day}: ${err}` : `Posted ${n.day} at ${n.hm}` } });
+  } catch (e) { console.error('Feishu check failed:', e.message); }
+}
+
+/* ---------------- pages ---------------- */
+app.get('/healthz', (req, res) => res.send('ok'));
+app.get('/login', (req, res) => res.sendFile(path.join(__dirname, 'public', 'login.html')));
+app.get('/', wrap(async (req, res) => { if (!(await who(req))) return res.redirect('/login'); res.sendFile(path.join(__dirname, 'public', 'app.html')); }));
+app.use((err, req, res, next) => { console.error(err); res.status(500).json({ error: 'Something went wrong on the server.' }); });
+
+store.init().then(seed).then(() => {
+  app.listen(PORT, () => console.log('Team schedule running on port ' + PORT + ' (' + TZ + ')'));
+  setInterval(tick, 60e3); tick();
+}).catch(e => { console.error('Could not start:', e); process.exit(1); });

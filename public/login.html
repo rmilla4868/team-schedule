@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in · Team schedule</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@700&family=Red+Hat+Text:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#eef1f7,#070f26);--panel:light-dark(#fff,#0f1a3a);--ink:light-dark(#0b1f4b,#e8ecf7);--mute:light-dark(#55607a,#9aa6c4);--line:light-dark(#dde2ee,#22305a);--acc:#e0115f}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:grid;grid-template-rows:auto 1fr;background:var(--bg);color:var(--ink);font:16px/1.5 "Red Hat Text",system-ui,sans-serif}
+header{background:#0b1f4b;color:#fff;padding:28px 20px}
+h1{font:700 clamp(32px,6vw,48px)/1.05 "Red Hat Display",system-ui,sans-serif;margin:0;max-width:440px;margin-inline:auto}
+header p{max-width:440px;margin:8px auto 0;color:#b9c4e4}
+form{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:22px;width:min(440px,calc(100% - 32px));margin:28px auto;display:grid;gap:14px;align-self:start}
+label{display:grid;gap:4px;font-size:13px;font-weight:700;color:var(--mute)}
+input{font:inherit;font-size:16px;min-height:48px;padding:0 12px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+button{font:inherit;font-weight:700;min-height:48px;border-radius:10px;border:0;background:var(--acc);color:#fff;cursor:pointer}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+#err{color:var(--acc);font-weight:700;margin:0;min-height:1.5em}
+small{color:var(--mute)}
+</style>
+</head>
+<body>
+<header><h1>Team schedule</h1><p>Sign in to see your day.</p></header>
+<form id="f">
+  <label>Work email<input id="e" type="email" autocomplete="username" required></label>
+  <label>Password<input id="p" type="password" autocomplete="current-password" required></label>
+  <button>Sign in</button>
+  <p id="err" role="alert"></p>
+  <small>Forgot your password? Ask your manager to set a new one.</small>
+</form>
+<script>
+{
+const f=document.getElementById('f'),err=document.getElementById('err');
+f.addEventListener('submit',async e=>{
+  e.preventDefault();err.textContent='';
+  try{
+    const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:document.getElementById('e').value,password:document.getElementById('p').value})});
+    const j=await r.json().catch(()=>({}));
+    if(!r.ok){err.textContent=j.error||'Could not sign in.';return}
+    location.href='/';
+  }catch(x){err.textContent='Could not reach the server.'}
+});
+}
+</script>
+</body>
+</html>

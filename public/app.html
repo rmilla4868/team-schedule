@@ -1,0 +1,576 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Team schedule</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@700&family=Red+Hat+Text:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#eef1f7,#070f26);--panel:light-dark(#fff,#0f1a3a);--ink:light-dark(#0b1f4b,#e8ecf7);--mute:light-dark(#55607a,#9aa6c4);--line:light-dark(#dde2ee,#22305a);--band:#0b1f4b;--acc:#e0115f;--email:#f2a900;--phones:#3a6fd8;--break:#e5484d;--lunch:#a8222b;--task:#e0115f;--other:#7a8599}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Red Hat Text",system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-family:"Red Hat Display",system-ui,sans-serif;line-height:1.05;margin:0}
+button,input,select{font:inherit;font-size:16px;color:inherit}
+button{min-height:44px;padding:0 16px;border-radius:10px;border:1px solid var(--line);background:var(--panel);cursor:pointer;font-weight:500}
+button.pri{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:700}
+input,select{min-height:44px;padding:0 10px;border-radius:10px;border:1px solid var(--line);background:var(--panel)}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.scroll{overflow-x:auto}
+[hidden]{display:none!important}
+.wrap{max-width:1240px;margin:0 auto;padding:0 16px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+header{background:var(--band);color:#fff;padding:22px 0 18px}
+header .wrap{display:flex;flex-wrap:wrap;gap:14px;align-items:end;justify-content:space-between}
+header h1{font-size:clamp(32px,5vw,48px)}
+header p{margin:6px 0 0;color:#b9c4e4;font-size:15px}
+.nav{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.nav button,.nav input{background:#16295e;border-color:#2c4080;color:#fff}
+#note{font-size:13px;color:var(--mute);margin:10px 0 0}
+</style>
+<header><div class="wrap">
+  <div><h1>Team schedule</h1><p id="sub">Loading the team…</p></div>
+  <div class="nav">
+    <button id="prev" aria-label="Previous day">‹</button>
+    <input type="date" id="day" aria-label="Day">
+    <button id="next" aria-label="Next day">›</button>
+    <button id="today">Today</button>
+    <button id="logout">Sign out</button>
+  </div>
+</div></header>
+
+<style>
+.board{background:var(--panel);border-radius:14px;margin-top:18px;padding:14px 14px 10px;border:1px solid var(--line)}
+.tl{min-width:860px}
+.hrs,.row,.cov{display:grid;grid-template-columns:110px 1fr;align-items:center}
+.hrs div:last-child{position:relative;height:22px}
+.hrs span{position:absolute;font-size:13px;color:var(--mute);transform:translateX(-50%)}
+.row{height:46px;border-top:1px solid var(--line)}
+.row .nm{font-weight:700;position:sticky;left:0;background:var(--panel);z-index:2;height:100%;display:flex;align-items:center;gap:6px}
+.track{position:relative;height:34px}
+.track .g{position:absolute;top:-6px;bottom:-6px;border-left:1px dashed var(--line)}
+.seg{position:absolute;top:0;bottom:0;border-radius:5px;color:#fff;font-size:13px;font-weight:700;display:flex;align-items:center;justify-content:center;overflow:hidden;white-space:nowrap;border:1px solid var(--panel)}
+.seg.email{background:var(--email);color:#2a1d00}.seg.phones{background:var(--phones)}.seg.break{background:var(--break)}.seg.lunch{background:var(--lunch)}.seg.task{background:var(--task);box-shadow:inset 0 0 0 2px #fff6}.seg.other{background:var(--other)}
+.cov{border-top:2px solid var(--ink);padding:6px 0 4px;margin-top:2px}
+.tm{font-family:"Red Hat Display",system-ui,sans-serif;font-size:20px;padding:16px 0 6px;position:sticky;left:0;width:max-content}
+.tm span{font:500 13px "Red Hat Text",system-ui,sans-serif;color:var(--mute)}
+.cov .nm{font-size:13px;font-weight:700;line-height:1.2}
+.cells{display:flex;height:30px;gap:1px}
+.cells div{flex:1;display:flex;align-items:center;justify-content:center;font-size:13px;border-radius:3px;background:light-dark(#e3e9f7,#1a2750);color:var(--mute)}
+.cells div.ok{background:light-dark(#cfdcf8,#213a7a);color:var(--ink)}
+.cells div.low{background:var(--acc);color:#fff;font-weight:700}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;color:var(--mute);margin-top:10px}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+.mini{min-height:30px;padding:0 8px;font-size:13px;border-radius:8px}
+</style>
+<main class="wrap">
+<section class="board">
+  <div class="scroll"><div class="tl" id="tl"></div></div>
+  <div class="legend" id="legend"></div>
+  <p id="note"></p>
+</section>
+
+<style>
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:18px;margin-top:18px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px}
+.card h2{font-size:24px;margin-bottom:4px}
+.card>p{margin:0 0 12px;color:var(--mute);font-size:15px}
+.f{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}
+label{display:grid;gap:4px;font-size:13px;font-weight:700;color:var(--mute)}
+.chk{display:flex;gap:8px;align-items:center;font-size:15px;font-weight:500;color:var(--ink)}
+.chk input{min-height:20px;width:20px}
+.acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.sg{display:flex;gap:10px;align-items:center;justify-content:space-between;border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-top:8px}
+.sg b{display:block}.sg small{color:var(--mute);font-size:13px}
+.sg.best{border-color:var(--acc);border-width:2px}
+.it{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:8px 0;border-top:1px solid var(--line)}
+.it small{color:var(--mute);font-size:13px;display:block}
+.empty{color:var(--mute);font-size:15px}
+.mode{display:inline-flex;border:1px solid var(--line);border-radius:12px;padding:3px;gap:3px;background:var(--bg)}
+.mode button{border:0;background:transparent;min-width:120px}
+.mode button.on{background:var(--band);color:#fff}
+.prev{margin-top:10px;padding:10px 12px;border-radius:10px;border:1px solid var(--line);font-size:15px}
+.prev.bad{border-color:var(--acc);border-width:2px}
+.prev .w{display:block;color:var(--mute)}
+#addMsg:empty{display:none}
+#addMsg{font-size:15px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+</style>
+<section class="card" id="meBox" hidden style="margin-top:18px">
+  <h2 id="meTitle">Your day</h2>
+  <p id="meNote" class="empty"></p>
+  <div id="meList"></div>
+  <div class="acts" id="meActs"></div>
+  <p id="meMsg" class="empty" style="margin-top:8px"></p>
+</section>
+<div class="cols mgr" hidden>
+  <section class="card">
+    <h2>Add to the day</h2>
+    <p>Lunches are never moved and nothing can be put on top of one.</p>
+    <div class="mode" role="group" aria-label="How to add"><button id="mAuto" class="on" aria-pressed="true">Automatic</button><button id="mMan" aria-pressed="false">Manual</button></div>
+    <p id="modeHelp" class="empty" style="margin:8px 0 12px">Picks the open phone time that keeps the most of that team on the phones. It never uses email, breaks or lunch.</p>
+    <div class="f">
+      <label style="grid-column:1/-1">What<input id="t" placeholder="e.g. Training, 1:1, project work"></label>
+      <label>Length<select id="dur"><option value="15">15 min</option><option value="30" selected>30 min</option><option value="45">45 min</option><option value="60">1 hour</option><option value="90">1.5 hours</option><option value="120">2 hours</option></select></label>
+      <label>Who<select id="who"></select></label>
+      <label class="auto">Not before<input type="time" id="from" step="900" value="07:30"></label>
+      <label class="auto">Done by<input type="time" id="to" step="900" value="15:30"></label>
+      <label class="man" hidden>Start at<input type="time" id="at" step="900" value="10:00"></label>
+    </div>
+    <div id="prev" class="prev man" hidden></div>
+    <div class="acts"><label class="chk"><input type="checkbox" id="rep"> Repeat every day</label></div>
+    <div class="acts"><button class="pri" id="go">Add automatically</button><button id="find" class="auto">Show other times</button></div>
+    <p id="addMsg" style="margin:10px 0 0"></p>
+    <div id="sugg"></div>
+  </section>
+  <section class="card">
+    <h2>Added for this day</h2>
+    <p>One-off and repeating items on top of the regular schedule.</p>
+    <div id="items"></div>
+    <h2 style="margin-top:22px">Send to Outlook</h2>
+    <p>Download a person's day as a calendar file, then open it to add it to Outlook.</p>
+    <label class="chk"><input type="checkbox" id="incPh" checked> Include phone blocks</label>
+    <div class="acts" id="exp"></div>
+    <p id="expMsg" class="empty" style="margin-top:8px"></p>
+    <h2 style="margin-top:22px">Invite them from your calendar</h2>
+    <p>Downloads one meeting for the day with the person, or the whole team, added as guests and their schedule in the notes. Open it in Outlook (or Teams' calendar), check it, and press Send. Each added item above also has its own Invite.</p>
+    <div class="acts" id="invB"></div>
+    <p id="invMiss" class="empty" style="margin-top:8px"></p>
+  </section>
+</div>
+
+<style>
+details.card{margin:18px 0}
+details.card summary{font-family:"Red Hat Display",system-ui,sans-serif;font-size:24px;cursor:pointer;min-height:44px;display:flex;align-items:center}
+.pc{border-top:1px solid var(--line);padding:14px 0}
+.pc .top{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;align-items:end}
+.bl{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) minmax(0,1fr) auto;gap:6px;margin-top:6px;align-items:center}
+.bl input,.bl select{min-height:40px;padding:0 6px}
+.acct{display:grid;gap:6px;margin-top:10px;padding:10px;border-radius:10px;background:light-dark(#f3f5fa,#14204a)}
+.acct .an{font-size:15px}.acct .an b{color:var(--acc)}
+.hits{display:flex;flex-wrap:wrap;gap:6px}
+.ag{display:grid;grid-template-columns:minmax(150px,auto) 1fr;white-space:nowrap;gap:8px;padding:8px 0;border-top:1px solid var(--line);font-size:16px}
+.ag i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:8px;vertical-align:-1px}
+</style>
+<details class="card mgr" id="teamBox" hidden>
+  <summary>Team, shifts and breaks</summary>
+  <p class="empty">Change anyone's hours, move breaks and lunch, or add people. Phones fill every gap in a shift automatically. Changes save as you go.</p>
+  <div class="f" style="margin:8px 0 6px">
+    <label>Phones open<input type="time" id="open" step="900"></label>
+    <label>Phones close<input type="time" id="close" step="900"></label>
+  </div>
+  <div id="teamsEd"></div>
+  <div class="acct" style="margin:12px 0">
+    <b style="font-size:18px">Add a person</b>
+    <div class="f">
+      <label>Name<input id="npName" placeholder="Full name"></label>
+      <label>Work email<input id="npEmail" type="email" placeholder="name@company.com"></label>
+      <label>Schedule<select id="npFrom"></select></label>
+      <label>Team<select id="npTeam"></select></label>
+    </div>
+    <label class="chk"><input type="checkbox" id="npItems"> Also copy their repeating items</label>
+    <div class="acts" style="margin-top:4px"><button class="pri" id="addP">Add person</button></div>
+    <p id="npMsg" class="empty" style="margin:0"></p>
+  </div>
+  <div id="team"></div>
+</details>
+
+<details class="card mgr" id="adminBox" hidden>
+  <summary>Managers and Feishu</summary>
+  <b style="font-size:18px;display:block;margin-top:6px">Managers</b>
+  <p class="empty" style="margin:2px 0 8px">Managers see and change everyone’s schedule. Team members only see their own day.</p>
+  <div id="mgrs"></div>
+  <div class="f" style="margin-top:8px">
+    <label>Email<input id="mEmail" type="email" placeholder="manager@company.com"></label>
+    <label>Password<input id="mPw" type="password" placeholder="8+ characters" autocomplete="new-password"></label>
+  </div>
+  <div class="acts"><button class="mini" id="addM">Add manager</button></div>
+  <p id="mMsg" class="empty" style="margin:6px 0 0"></p>
+  <b style="font-size:18px;display:block;margin-top:22px">Daily Feishu post</b>
+  <p class="empty" style="margin:2px 0 8px" id="fsReady"></p>
+  <label class="chk"><input type="checkbox" id="fsOn"> Post the schedule every morning</label>
+  <div class="f" style="margin-top:8px">
+    <label>Post at<input type="time" id="fsTime" step="300"></label>
+  </div>
+  <label class="chk" style="margin-top:8px"><input type="checkbox" id="fsWd"> Weekdays only</label>
+  <div class="acts"><button class="mini" id="fsTest">Post this day’s schedule now</button></div>
+  <p id="fsMsg" class="empty" style="margin:6px 0 0"></p>
+</details>
+
+<details class="card" id="pwBox" style="margin:0 0 40px" hidden>
+  <summary>Change my password</summary>
+  <div class="f">
+    <label>Current password<input id="pwCur" type="password" autocomplete="current-password"></label>
+    <label>New password<input id="pwNew" type="password" autocomplete="new-password" placeholder="8+ characters"></label>
+  </div>
+  <div class="acts"><button class="mini" id="pwGo">Change password</button></div>
+  <p id="pwMsg" class="empty" style="margin:6px 0 0"></p>
+</details>
+</main>
+
+<script>
+{
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const toM=t=>{const[h,m]=String(t||'0:0').split(':').map(Number);return h*60+(m||0)};
+const toT=m=>String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0');
+const fmt=m=>{let h=Math.floor(m/60),mm=m%60,ap=h>=12?'PM':'AM';h=h%12||12;return h+(mm?':'+String(mm).padStart(2,'0'):'')+' '+ap};
+const ymd=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+const parseDay=s=>{const[y,m,d]=s.split('-').map(Number);return new Date(y,m-1,d)};
+const uid=()=>Math.random().toString(36).slice(2,10)+Date.now().toString(36);
+const LABEL={email:'Email',phones:'Phones',break:'Break',lunch:'Lunch',task:'Task',other:'Other'};
+const TYPES=['email','break','lunch','other'];
+
+let S={people:[],items:[],logins:[],managers:[],feishu:{},feishuReady:false,settings:{minCov:2,open:'07:30',close:'15:30',teams:[{id:'en',name:'English',target:2},{id:'zh',name:'Mandarin',target:2}]}},day=ymd(new Date()),sugg=[],R0=420,R1=960,teamDirty=false,role='loading';
+
+const people=()=>[...S.people].sort((a,b)=>(a.order??99)-(b.order??99)||a.name.localeCompare(b.name));
+const dayItems=()=>S.items.filter(i=>i.date===day||(i.repeat&&i.date<=day));
+function stat(p,m,items){
+  if(m<toM(p.start)||m>=toM(p.end))return null;
+  for(const b of p.blocks||[])if(b.type==='lunch'&&m>=toM(b.start)&&m<toM(b.end))return{type:'lunch',label:b.label||'Lunch'};
+  for(const it of items)if(it.person===p.id&&m>=toM(it.start)&&m<toM(it.end))return{type:'task',label:it.title};
+  for(const b of p.blocks||[])if(m>=toM(b.start)&&m<toM(b.end))return{type:b.type,label:b.label||LABEL[b.type]};
+  return{type:'phones',label:'Phones'};
+}
+function segs(p,items){
+  const out=[];
+  for(let m=toM(p.start);m<toM(p.end);m+=15){
+    const s=stat(p,m,items),l=out[out.length-1];
+    if(l&&l.type===s.type&&l.label===s.label&&l.e===m)l.e=m+15;else out.push({...s,s:m,e:m+15});
+  }
+  return out;
+}
+function range(){
+  const ps=S.people;
+  R0=ps.length?Math.floor(Math.min(...ps.map(p=>toM(p.start)))/60)*60:420;
+  R1=ps.length?Math.ceil(Math.max(...ps.map(p=>toM(p.end)))/60)*60:960;
+  if(R1<=R0)R1=R0+60;
+}
+function covArr(items,list=S.people){
+  const a=[];
+  for(let m=R0;m<R1;m+=15)a.push(list.reduce((n,p)=>n+(stat(p,m,items)?.type==='phones'?1:0),0));
+  return a;
+}
+const teams=()=>Array.isArray(S.settings.teams)?S.settings.teams:[];
+function groups(){
+  const ts=teams(),ids=new Set(ts.map(t=>t.id)),ps=people();
+  const g=ts.map(t=>({id:t.id,name:t.name,target:+t.target||0,people:ps.filter(p=>p.team===t.id)}));
+  const un=ps.filter(p=>!ids.has(p.team));
+  if(un.length)g.push({id:'',name:ts.length?'No team':'Team',target:+S.settings.minCov||0,people:un});
+  return g;
+}
+const groupOf=p=>groups().find(g=>g.people.some(x=>x.id===p.id));
+const pct=m=>((m-R0)/(R1-R0)*100).toFixed(3)+'%';
+
+function renderTL(){
+  range();
+  const items=dayItems(),ps=people(),st=S.settings,o=toM(st.open),c=toM(st.close),dstr=parseDay(day).toLocaleDateString(undefined,{weekday:'long',month:'long',day:'numeric'});
+  let hrs='';for(let m=R0;m<=R1;m+=60)hrs+=`<span style="left:${pct(m)}">${fmt(m).replace(' ',' ')}</span>`;
+  let grid='';for(let m=R0;m<=R1;m+=60)grid+=`<div class="g" style="left:${pct(m)}"></div>`;
+  const row=p=>`<div class="row"><div class="nm">${esc(p.name)}</div><div class="track">${grid}${segs(p,items).map(s=>`<div class="seg ${esc(s.type)}" style="left:${pct(s.s)};width:${pct(R0+s.e-s.s)}" title="${esc(s.label)} · ${fmt(s.s)}–${fmt(s.e)}">${(s.e-s.s)>=30?esc(s.label):''}</div>`).join('')}</div></div>`;
+  const head=`<div class="hrs"><div></div><div>${hrs}</div></div>`;
+  if(role==='member'){$('#tl').innerHTML=ps.length?head+ps.map(row).join(''):'';$('#sub').textContent=dstr;return}
+  if(!ps.length){$('#tl').innerHTML='<p class="empty">No team members yet. Open “Team, shifts and breaks” below to add people.</p>';$('#sub').textContent='No team yet';return}
+  const summ=[];
+  $('#tl').innerHTML=head+groups().map(g=>{
+    const cov=covArr(items,g.people);let low=0;
+    const cells=cov.map((n,i)=>{const m=R0+i*15,inn=m>=o&&m<c;if(inn&&n<g.target)low++;return`<div class="${inn?(n<g.target?'low':'ok'):''}" title="${fmt(m)}: ${n} on ${esc(g.name)} phones">${inn?n:''}</div>`}).join('');
+    const inH=cov.filter((n,i)=>{const m=R0+i*15;return m>=o&&m<c}),lo=inH.length?Math.min(...inH):0;
+    summ.push(`${g.name} lowest ${lo}${low?` (${low*15} min under ${g.target})`:''}`);
+    return`<div class="tm">${esc(g.name)} <span>· ${g.people.length} ${g.people.length===1?'person':'people'} · target ${g.target} on phones</span></div>${g.people.map(row).join('')}<div class="cov"><div class="nm">${esc(g.name)} on phones</div><div class="cells">${cells}</div></div>`;
+  }).join('');
+  $('#sub').textContent=`${dstr} · ${summ.join(' · ')}`;
+}
+function renderLegend(){
+  $('#legend').innerHTML=['email','phones','break','lunch','task'].map(t=>`<span><i style="background:var(--${t})"></i>${t==='task'?'Added item':LABEL[t]}</span>`).join('')+`<span><i style="background:var(--acc)"></i>Coverage under target</span>`;
+}
+function renderWho(){
+  const v=$('#who').value;
+  const gs=groups();
+  $('#who').innerHTML='<option value="any">Anyone (best fit)</option>'+gs.map(g=>`<optgroup label="${esc(g.name)}">${g.id?`<option value="team:${esc(g.id)}">Anyone on ${esc(g.name)}</option>`:''}${g.people.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}</optgroup>`).join('');
+  if([...$('#who').options].some(o=>o.value===v))$('#who').value=v;
+}
+function renderItems(){
+  const its=dayItems().sort((a,b)=>toM(a.start)-toM(b.start)),byId=Object.fromEntries(S.people.map(p=>[p.id,p.name]));
+  $('#items').innerHTML=its.length?its.map(i=>`<div class="it"><div><b>${esc(i.title)}</b><small>${esc(byId[i.person]||'Removed person')} · ${fmt(toM(i.start))}–${fmt(toM(i.end))}${i.repeat?' · every day':''}</small></div><div class="acts" style="margin:0"><button class="mini" data-inv="${esc(i.id)}">Invite</button><button class="mini" data-del="${esc(i.id)}">Remove</button></div></div>`).join(''):'<p class="empty">Nothing added yet.</p>';
+  $('#exp').innerHTML=people().map(p=>`<button class="mini" data-exp="${esc(p.id)}">${esc(p.name)}</button>`).join('')+(S.people.length?'<button class="mini" data-exp="*">Whole team</button>':'');
+  $('#invB').innerHTML=people().map(p=>`<button class="mini" data-dinv="${esc(p.id)}">${esc(p.name)}</button>`).join('')+(S.people.length?'<button class="mini pri" data-dinv="*">Whole team</button>':'');
+  const miss=people().filter(p=>!p.email).map(p=>p.name);
+  $('#invMiss').textContent=miss.length?'No email yet for '+miss.join(', ')+'. Add it under Team, shifts and breaks so they get invited.':'';
+}
+function renderSugg(){
+  $('#sugg').innerHTML=sugg.length?sugg.map((s,i)=>`<div class="sg${i?'':' best'}"><div><b>${esc(s.p.name)} · ${fmt(s.t)}–${fmt(s.t+s.dur)}</b><small>${i?'':'Best fit · '}${esc(s.g.name)} phones stay at ${s.min}+ during it${s.min<s.g.target?` (under target of ${s.g.target})`:''}</small></div><button class="mini${i?'':' pri'}" data-add="${i}">Add</button></div>`).join(''):'';
+}
+function renderTeam(){
+  if($('#team').contains(document.activeElement)){teamDirty=true;return}
+  teamDirty=false;
+  const fv=$('#npFrom').value;
+  $('#npFrom').innerHTML='<option value="">Standard 7–3:30 shift</option>'+people().map(p=>`<option value="${esc(p.id)}">Same as ${esc(p.name)}</option>`).join('');
+  if([...$('#npFrom').options].some(o=>o.value===fv))$('#npFrom').value=fv;
+  const st=S.settings;$('#open').value=st.open;$('#close').value=st.close;
+  const tOpts=sel=>teams().map(t=>`<option value="${esc(t.id)}"${t.id===sel?' selected':''}>${esc(t.name)}</option>`).join('')+`<option value=""${teams().some(t=>t.id===sel)?'':' selected'}>No team</option>`;
+  const nt=$('#npTeam').value;$('#npTeam').innerHTML=tOpts(nt||teams()[0]?.id||'');
+  if(!$('#teamsEd').contains(document.activeElement))$('#teamsEd').innerHTML='<b style="font-size:18px;display:block;margin-top:10px">Teams</b>'+teams().map(t=>`<div class="bl" style="grid-template-columns:minmax(0,2fr) minmax(0,1fr) auto"><input data-tn="${esc(t.id)}" value="${esc(t.name)}" aria-label="Team name"><input type="number" min="0" max="50" data-tt="${esc(t.id)}" value="${esc(t.target)}" aria-label="Target on phones for ${esc(t.name)}" title="Target on phones"><button class="mini" data-trm="${esc(t.id)}">Remove</button></div>`).join('')+'<p class="empty" style="margin:4px 0 0;font-size:13px">Name · minimum on phones for that team</p><div class="acts"><button class="mini" id="addT">+ Add team</button></div>';
+  $('#team').innerHTML=people().map(p=>`<div class="pc" data-id="${esc(p.id)}">
+    <div class="top"><label>Name<input data-k="name" value="${esc(p.name)}"></label><label>Team<select data-k="team">${tOpts(p.team)}</select></label><label>Work email<input type="email" data-k="email" value="${esc(p.email||'')}" placeholder="name@company.com"></label><label>Shift start<input type="time" step="900" data-k="start" value="${esc(p.start)}"></label><label>Shift end<input type="time" step="900" data-k="end" value="${esc(p.end)}"></label><button class="mini" data-rmp="${esc(p.id)}">Remove person</button></div>
+    ${(p.blocks||[]).map((b,i)=>`<div class="bl" data-i="${i}"><select data-b="type" aria-label="Type">${TYPES.map(t=>`<option value="${t}"${t===b.type?' selected':''}>${LABEL[t]}</option>`).join('')}</select><input type="time" step="900" data-b="start" value="${esc(b.start)}" aria-label="Start"><input type="time" step="900" data-b="end" value="${esc(b.end)}" aria-label="End"><button class="mini" data-rmb="${i}" aria-label="Remove block">✕</button></div>`).join('')}
+    <div class="acts"><button class="mini" data-addb="${esc(p.id)}">+ Break, lunch or other block</button></div>
+    ${S.people.length>1?`<div class="acts" style="align-items:center"><select data-cfrom="${esc(p.id)}" aria-label="Copy schedule from" style="min-height:36px"><option value="">Copy schedule from…</option>${people().filter(o=>o.id!==p.id).map(o=>`<option value="${esc(o.id)}">${esc(o.name)}</option>`).join('')}</select><button class="mini" data-clone="${esc(p.id)}">Copy</button></div>`:''}
+    <div class="acct"><div class="an">${p.email?(S.logins.includes((p.email||'').toLowerCase())?`<b style="color:inherit">Can sign in</b> with ${esc(p.email)}`:`<b>No login yet.</b> Set a password so ${esc(p.name)} can sign in with ${esc(p.email)}.`):`<b>No login yet.</b> Add their work email above, then set a password.`}</div>${p.email?`<div class="acts" style="margin:0"><input type="password" data-pw="${esc(p.id)}" placeholder="${S.logins.includes((p.email||'').toLowerCase())?'New password':'Password'} (8+ characters)" autocomplete="new-password" aria-label="Password for ${esc(p.name)}"><button class="mini" data-setpw="${esc(p.id)}">${S.logins.includes((p.email||'').toLowerCase())?'Reset password':'Set password'}</button>${S.logins.includes((p.email||'').toLowerCase())?`<button class="mini" data-rmpw="${esc(p.id)}">Remove login</button>`:''}</div>`:''}<small class="empty" data-pwmsg="${esc(p.id)}"></small></div></div>`).join('');
+}
+function renderMe(){
+  const p=S.people[0];
+  if(!p){$('#tl').innerHTML='';$('#meList').innerHTML='';$('#meActs').innerHTML='';return}
+  const items=dayItems();
+  $('#meTitle').textContent=p.name+', here’s your day';
+  $('#meList').innerHTML=segs(p,items).map(s=>`<div class="ag"><span>${fmt(s.s)}–${fmt(s.e)}</span><span><i style="background:var(--${esc(s.type)})"></i>${esc(s.label)}</span></div>`).join('')||'<p class="empty">No shift this day.</p>';
+  $('#meActs').innerHTML=`<button class="pri" data-exp="${esc(p.id)}">Add my day to Outlook</button>`;
+}
+function render(){
+  $('#day').value=day;renderTL();
+  if(role==='member'){renderMe();return}
+  renderWho();renderItems();renderSugg();renderTeam();preview();renderAdmin();
+}
+function renderAdmin(){
+  $('#mgrs').innerHTML=S.managers.map(e=>`<div class="it"><span>${esc(e)}${e===S.me?' (you)':''}</span>${e===S.me?'':`<button class="mini" data-rmm="${esc(e)}">Remove</button>`}</div>`).join('');
+  if($('#adminBox').contains(document.activeElement))return;
+  const f=S.feishu||{};
+  $('#fsReady').textContent=S.feishuReady?(f.lastResult?'Last post: '+f.lastResult:'Ready. Nothing posted yet.'):'Not connected yet: add FEISHU_WEBHOOK in Railway’s Variables (see the setup guide).';
+  $('#fsOn').checked=!!f.enabled;$('#fsTime').value=f.time||'06:45';$('#fsWd').checked=f.weekdaysOnly!==false;
+}
+function setRole(r){
+  role=r;$('#pwBox').hidden=false;$('#pwBox').style.marginTop='18px';
+  document.querySelectorAll('#legend span').forEach(sp=>{if(/Coverage/.test(sp.textContent))sp.hidden=r==='member'});
+  document.querySelectorAll('.mgr').forEach(el=>el.hidden=r!=='manager');
+  $('#meBox').hidden=r!=='member';
+}
+
+/* data */
+const note=t=>{$('#note').textContent=t};
+async function api(method,url,body){
+  const r=await fetch(url,{method,headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,credentials:'same-origin'});
+  if(r.status===401){location.href='/login';throw new Error('Please sign in.')}
+  const j=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error(j.error||('Error '+r.status));
+  return j;
+}
+async function put(col,obj){
+  const k=col==='people'?'people':'items',prev=S[k];
+  S[k]=S[k].filter(x=>x.id!==obj.id).concat(obj);render();
+  try{const saved=await api('PUT',`/api/${col}/${encodeURIComponent(obj.id)}`,obj);S[k]=S[k].map(x=>x.id===obj.id?saved:x);if(col==='people')await load()}
+  catch(e){S[k]=prev;render();note('Could not save: '+e.message);throw e}
+}
+async function del(col,id){
+  const k=col==='people'?'people':'items',prev=S[k];
+  S[k]=S[k].filter(x=>x.id!==id);render();
+  try{await api('DELETE',`/api/${col}/${encodeURIComponent(id)}`)}catch(e){S[k]=prev;render();note('Could not delete: '+e.message)}
+}
+async function putSettings(){
+  render();
+  try{S.settings=await api('PUT','/api/settings',S.settings);render()}catch(e){note('Could not save: '+e.message)}
+}
+async function load(){
+  const j=await api('GET','/api/state');
+  S.people=j.people||[];S.items=j.items||[];S.settings={...S.settings,...(j.settings||{})};
+  S.logins=j.logins||[];S.managers=j.managers||[];S.feishu=j.feishu||{};S.feishuReady=!!j.feishuReady;
+  if(role!==j.role)setRole(j.role);
+  if(j.role==='member'){
+    $('#meNote').textContent=S.people.length?'Only you and your managers can see this.':'Your manager hasn’t connected your login to the schedule yet.';
+    if(!S.people.length)$('#meTitle').textContent='Your day';
+  }
+  note('');render();
+}
+/* finder */
+function candidates(){
+  range();
+  const dur=+$('#dur').value,who=$('#who').value,from=toM($('#from').value),to=toM($('#to').value),items=dayItems(),res=[];
+  for(const g of groups()){
+    const cov=covArr(items,g.people);
+    for(const p of g.people){
+      if(who!=='any'&&who!==p.id&&who!=='team:'+g.id)continue;
+      for(let t=Math.ceil(Math.max(from,toM(p.start))/15)*15;t+dur<=Math.min(to,toM(p.end));t+=15){
+        let ok=true,min=99,sum=0;
+        for(let m=t;m<t+dur;m+=15){const s=stat(p,m,items);if(!s||s.type!=='phones'){ok=false;break}const c=cov[(m-R0)/15]-1;min=Math.min(min,c);sum+=c-g.target}
+        if(ok)res.push({p,g,t,dur,min,sum,head:min-g.target});
+      }
+    }
+  }
+  res.sort((a,b)=>b.head-a.head||b.sum-a.sum||a.t-b.t);
+  return res;
+}
+function find(){
+  const res=candidates();
+  sugg=[];
+  for(const r of res){if(sugg.length>=4)break;if(sugg.some(s=>s.p.id===r.p.id&&r.t<s.t+s.dur&&s.t<r.t+r.dur))continue;sugg.push(r)}
+  renderSugg();
+  if(!sugg.length)$('#sugg').innerHTML='<p class="empty">No open phone time fits that length in that window. Try a shorter length, a wider window or another person.</p>';
+}
+
+let addMode='auto';
+function setMode(m){
+  addMode=m;
+  $('#mAuto').classList.toggle('on',m==='auto');$('#mAuto').setAttribute('aria-pressed',m==='auto');
+  $('#mMan').classList.toggle('on',m==='man');$('#mMan').setAttribute('aria-pressed',m==='man');
+  document.querySelectorAll('.auto').forEach(el=>el.hidden=m!=='auto');
+  document.querySelectorAll('.man').forEach(el=>el.hidden=m!=='man');
+  $('#go').textContent=m==='auto'?'Add automatically':'Add at this time';
+  $('#modeHelp').textContent=m==='auto'?'Picks the open phone time that keeps the most of that team on the phones. It never uses email, breaks or lunch.':'Choose the person and start time yourself. It checks for conflicts and coverage first, and won’t let anything overlap a lunch.';
+  sugg=[];renderSugg();$('#addMsg').textContent='';if(m==='man')preview();
+}
+async function addItem(p,t,dur,why){
+  const id=uid(),title=$('#t').value.trim()||'Task';
+  try{await put('items',{id,date:day,person:p.id,title,start:toT(t),end:toT(t+dur),repeat:$('#rep').checked})}catch(e){$('#addMsg').textContent='Not added: '+e.message;return}
+  $('#t').value='';sugg=[];renderSugg();
+  const m=$('#addMsg');m.textContent='';const sp=document.createElement('span');sp.textContent=`Added ${title} for ${p.name}, ${fmt(t)}–${fmt(t+dur)}. ${why||''}`;
+  const u=document.createElement('button');u.className='mini';u.dataset.undo=id;u.textContent='Undo';m.append(sp,u);
+  if(addMode==='man')preview();
+}
+function check(){
+  range();
+  const p=S.people.find(x=>x.id===$('#who').value),dur=+$('#dur').value,s=toM($('#at').value),e=s+dur;
+  if(!p)return{ok:false,err:'Pick one person in “Who” to add at a set time.'};
+  if(!$('#at').value)return{ok:false,err:'Pick a start time.'};
+  if(s<toM(p.start)||e>toM(p.end))return{ok:false,err:`That’s outside ${p.name}’s shift (${fmt(toM(p.start))}–${fmt(toM(p.end))}).`};
+  const L=(p.blocks||[]).find(b=>b.type==='lunch'&&s<toM(b.end)&&toM(b.start)<e);
+  if(L)return{ok:false,err:`That overlaps ${p.name}’s lunch (${fmt(toM(L.start))}–${fmt(toM(L.end))}). Lunches can’t be moved, so pick a time that ends by ${fmt(toM(L.start))} or starts at ${fmt(toM(L.end))} or later.`};
+  const items=dayItems(),g=groupOf(p)||{name:'Team',target:0,people:[p]},cov=covArr(items,g.people),warn=[];let min=99;
+  const hit=new Set();
+  for(let m=s;m<e;m+=15){const st=stat(p,m,items);if(st.type!=='phones')hit.add(st.type==='task'?'“'+st.label+'”':st.label.toLowerCase());min=Math.min(min,cov[(m-R0)/15]-(st.type==='phones'?1:0))}
+  if(hit.size)warn.push(`It covers ${p.name}’s ${[...hit].join(', ')}. This item would replace it for that time, so move the break under Team, shifts and breaks if they still need one.`);
+  if(min<g.target)warn.push(`${g.name} drops to ${min} on phones (target ${g.target}).`);
+  return{ok:true,p,s,dur,warn,summary:`${g.name} stays at ${min}+ on phones.`,min,g};
+}
+function preview(){
+  if(addMode!=='man')return;
+  const c=check(),el=$('#prev');
+  el.classList.toggle('bad',!c.ok||c.warn.length>0);
+  if(!c.ok){el.textContent=c.err;$('#go').disabled=true;return}
+  $('#go').disabled=false;
+  el.innerHTML='';const b=document.createElement('b');b.textContent=`${c.p.name}, ${fmt(c.s)}–${fmt(c.s+c.dur)} · ${c.summary}`;el.append(b);
+  for(const w of c.warn){const sp=document.createElement('span');sp.className='w';sp.textContent=w;el.append(sp)}
+  if(!c.warn.length){const sp=document.createElement('span');sp.className='w';sp.textContent='No conflicts.';el.append(sp)}
+}
+/* export */
+const icsEsc=s=>String(s).replace(/\\/g,'\\\\').replace(/[,;]/g,m=>'\\'+m).replace(/\n/g,'\\n');
+function ics(list){
+  const items=dayItems(),d=day.replace(/-/g,''),stamp=new Date().toISOString().replace(/[-:]/g,'').replace(/\.\d+/,''),inc=$('#incPh').checked,ev=[];
+  for(const p of list)for(const s of segs(p,items)){
+    if(s.type==='phones'&&!inc)continue;
+    ev.push(['BEGIN:VEVENT','UID:'+d+'-'+toT(s.s).replace(':','')+'-'+p.id+'@team-schedule','DTSTAMP:'+stamp,'DTSTART:'+d+'T'+toT(s.s).replace(':','')+'00','DTEND:'+d+'T'+toT(s.e).replace(':','')+'00','SUMMARY:'+icsEsc((list.length>1?p.name+': ':'')+s.label),'TRANSP:'+(s.type==='phones'||s.type==='email'||s.type==='task'?'OPAQUE':'TRANSPARENT'),'END:VEVENT'].join('\r\n'));
+  }
+  return['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Team schedule//EN','CALSCALE:GREGORIAN','METHOD:PUBLISH',...ev,'END:VCALENDAR'].join('\r\n')+'\r\n';
+}
+const fold=l=>{let o='';while(l.length>74){o+=l.slice(0,74)+'\r\n ';l=l.slice(74)}return o+l};
+const stampNow=()=>new Date().toISOString().replace(/[-:]/g,'').replace(/\.\d+/,'');
+const dt=m=>day.replace(/-/g,'')+'T'+toT(m).replace(':','')+'00';
+const att=p=>p.email?'ATTENDEE;CN='+icsEsc(p.name).replace(/[:;"]/g,'')+';ROLE=REQ-PARTICIPANT;RSVP=TRUE:mailto:'+p.email:null;
+function invite({uidv,title,s,e,list,desc}){
+  return['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Team schedule//EN','CALSCALE:GREGORIAN','METHOD:PUBLISH','BEGIN:VEVENT','UID:'+uidv+'@team-schedule','DTSTAMP:'+stampNow(),'DTSTART:'+dt(s),'DTEND:'+dt(e),'SUMMARY:'+icsEsc(title),'DESCRIPTION:'+icsEsc(desc),...list.map(att).filter(Boolean),'TRANSP:TRANSPARENT','END:VEVENT','END:VCALENDAR'].map(fold).join('\r\n')+'\r\n';
+}
+const dayText=(p,items)=>p.name+': '+segs(p,items).map(s=>fmt(s.s)+' '+s.label).join(', ');
+async function saveFile(name,text,msgEl,okMsg){
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type:'text/calendar'}));a.download=name;
+  document.body.append(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1000);
+  $(msgEl).textContent=okMsg;
+}
+const clean=s=>s.replace(/[^\p{L}\p{N} _-]/gu,'');
+async function exportFor(id){
+  const list=id==='*'?people():S.people.filter(p=>p.id===id);if(!list.length)return;
+  const name=clean(id==='*'?'Team':list[0].name)+' schedule '+day+'.ics';
+  await saveFile(name,ics(list),role==='member'?'#meMsg':'#expMsg','Saved '+name+'. Open it to add the day to Outlook.');
+}
+async function inviteDay(id){
+  const list=id==='*'?people():S.people.filter(p=>p.id===id);if(!list.length)return;
+  const items=dayItems(),s=Math.min(...list.map(p=>toM(p.start))),e=Math.max(...list.map(p=>toM(p.end)));
+  const title=(id==='*'?'Team':list[0].name+'’s')+' schedule '+parseDay(day).toLocaleDateString(undefined,{month:'short',day:'numeric'});
+  const name=clean(id==='*'?'Team':list[0].name)+' invite '+day+'.ics';
+  await saveFile(name,invite({uidv:'day-'+day+'-'+id.replace('*','team'),title,s,e,list,desc:list.map(p=>dayText(p,items)).join('\n')}),'#invMiss','Saved '+name+'. Open it in Outlook, check the guests, and press Send.');
+}
+async function inviteItem(id){
+  const i=S.items.find(x=>x.id===id);if(!i)return;const p=S.people.find(x=>x.id===i.person);if(!p)return;
+  const name=clean(i.title+' '+p.name)+' '+day+'.ics';
+  await saveFile(name,invite({uidv:'item-'+i.id+'-'+day,title:i.title,s:toM(i.start),e:toM(i.end),list:[p],desc:i.title+' for '+p.name+', '+fmt(toM(i.start))+' to '+fmt(toM(i.end))}),'#expMsg',p.email?'Saved '+name+'. Open it in Outlook and press Send to invite '+p.name+'.':'Saved '+name+', but '+p.name+' has no email yet, so add them as a guest in Outlook.');
+}
+
+/* events */
+document.addEventListener('click',async e=>{
+  const b=e.target.closest('button');if(!b)return;
+  if(b.id==='prev'||b.id==='next'){const d=parseDay(day);d.setDate(d.getDate()+(b.id==='prev'?-1:1));day=ymd(d);sugg=[];render()}
+  else if(b.id==='today'){day=ymd(new Date());sugg=[];render()}
+  else if(b.id==='find')find();
+  else if(b.id==='mAuto'||b.id==='mMan')setMode(b.id==='mAuto'?'auto':'man');
+  else if(b.id==='go'){
+    if(addMode==='auto'){const r=candidates()[0];if(!r){$('#addMsg').textContent='No open phone time fits that length in that window. Try a shorter length, a wider window or another person.';return}await addItem(r.p,r.t,r.dur,`${r.g.name} stays at ${r.min}+ on phones.`)}
+    else{const c=check();if(!c.ok){preview();return}await addItem(c.p,c.s,c.dur,c.summary)}
+  }
+  else if(b.dataset.undo){await del('items',b.dataset.undo);$('#addMsg').textContent='Removed.'}
+  else if(b.dataset.add){const s=sugg[+b.dataset.add];sugg=[];await addItem(s.p,s.t,s.dur,`${s.g.name} stays at ${s.min}+ on phones.`)}
+  else if(b.dataset.del)await del('items',b.dataset.del);
+  else if(b.dataset.exp)await exportFor(b.dataset.exp);
+  else if(b.dataset.dinv)await inviteDay(b.dataset.dinv);
+  else if(b.dataset.setpw){
+    const id=b.dataset.setpw,inp=document.querySelector(`[data-pw="${CSS.escape(id)}"]`),msg=document.querySelector(`[data-pwmsg="${CSS.escape(id)}"]`);
+    try{await api('POST',`/api/people/${encodeURIComponent(id)}/password`,{password:inp.value});inp.value='';document.activeElement?.blur();await load();const m2=document.querySelector(`[data-pwmsg="${CSS.escape(id)}"]`);if(m2)m2.textContent='Password saved. Give it to them privately.'}catch(e){if(msg)msg.textContent=e.message}
+  }
+  else if(b.dataset.rmpw){if(!b.dataset.sure){b.dataset.sure='1';b.textContent='Tap again to remove login';return}try{await api('DELETE',`/api/people/${encodeURIComponent(b.dataset.rmpw)}/password`);await load()}catch(e){note(e.message)}}
+  else if(b.id==='addM'){try{await api('POST','/api/managers',{email:$('#mEmail').value,password:$('#mPw').value});$('#mMsg').textContent='Added '+$('#mEmail').value+'.';$('#mEmail').value='';$('#mPw').value='';await load()}catch(e){$('#mMsg').textContent=e.message}}
+  else if(b.dataset.rmm){if(!b.dataset.sure){b.dataset.sure='1';b.textContent='Tap again to remove';return}try{await api('DELETE','/api/managers/'+encodeURIComponent(b.dataset.rmm));await load()}catch(e){$('#mMsg').textContent=e.message}}
+  else if(b.id==='fsTest'){b.disabled=true;$('#fsMsg').textContent='Posting…';try{await api('POST','/api/feishu/test',{day});$('#fsMsg').textContent='Posted the schedule for '+parseDay(day).toLocaleDateString(undefined,{weekday:'long',month:'short',day:'numeric'})+' to Feishu.'}catch(e){$('#fsMsg').textContent=e.message}b.disabled=false}
+  else if(b.id==='pwGo'){try{await api('POST','/api/password',{current:$('#pwCur').value,next:$('#pwNew').value});$('#pwCur').value='';$('#pwNew').value='';$('#pwMsg').textContent='Password changed.'}catch(e){$('#pwMsg').textContent=e.message}}
+  else if(b.id==='logout'){try{await api('POST','/api/logout',{})}catch(e){}location.href='/login'}
+  else if(b.dataset.inv)await inviteItem(b.dataset.inv);
+  else if(b.id==='addP'){
+    const name=$('#npName').value.trim();if(!name){$('#npMsg').textContent='Enter a name first.';$('#npName').focus();return}
+    const src=S.people.find(x=>x.id===$('#npFrom').value),id=uid(),order=Math.max(0,...S.people.map(x=>x.order||0))+1;
+    const team=$('#npTeam').value;
+    const np=src?{id,team,name,email:$('#npEmail').value.trim(),order,start:src.start,end:src.end,blocks:structuredClone(src.blocks||[])}:{id,team,name,email:$('#npEmail').value.trim(),order,start:'07:00',end:'15:30',blocks:[{type:'email',start:'07:00',end:'07:30'},{type:'break',start:'09:30',end:'09:45'},{type:'lunch',start:'11:30',end:'12:00'},{type:'break',start:'13:30',end:'13:45'}]};
+    await put('people',np);
+    let n=0;if(src&&$('#npItems').checked)for(const it of S.items.filter(i=>i.person===src.id&&i.repeat)){await put('items',{...it,id:uid(),person:id});n++}
+    $('#npName').value='';$('#npEmail').value='';$('#npItems').checked=false;
+    $('#npMsg').textContent=`Added ${name}${src?` with ${src.name}’s schedule${n?` and ${n} repeating item${n>1?'s':''}`:''}`:' on the standard shift'}. ${src?'Their breaks now match '+src.name+'’s, so check the On phones row and move one if coverage dips.':'Adjust their breaks and lunch below.'}`;
+  }
+  else if(b.id==='addT'){S.settings={...S.settings,teams:teams().concat({id:uid(),name:'New team',target:1})};await putSettings()}
+  else if(b.dataset.trm){const t=teams().find(x=>x.id===b.dataset.trm);if(!b.dataset.sure){b.dataset.sure='1';b.textContent='Tap again to remove '+t.name;return}S.settings={...S.settings,teams:teams().filter(x=>x.id!==t.id)};await putSettings()}
+  else if(b.dataset.clone){
+    const p=S.people.find(x=>x.id===b.dataset.clone),sel=document.querySelector(`[data-cfrom="${CSS.escape(p.id)}"]`),src=S.people.find(x=>x.id===sel?.value);
+    if(!src){sel?.focus();return}
+    if(!b.dataset.sure){b.dataset.sure='1';b.textContent=`Tap again to replace ${p.name}’s hours and breaks with ${src.name}’s`;return}
+    const q=structuredClone(p);q.start=src.start;q.end=src.end;q.blocks=structuredClone(src.blocks||[]);document.activeElement?.blur();await put('people',q);
+  }
+  else if(b.dataset.rmp){const p=S.people.find(x=>x.id===b.dataset.rmp);if(b.dataset.sure){await del('people',p.id)}else{b.dataset.sure='1';b.textContent='Tap again to remove '+p.name}}
+  else if(b.dataset.addb){const p=structuredClone(S.people.find(x=>x.id===b.dataset.addb));p.blocks=(p.blocks||[]).concat({type:'break',start:'10:00',end:'10:15'});document.activeElement?.blur();await put('people',p)}
+  else if(b.dataset.rmb){const id=b.closest('.pc').dataset.id,p=structuredClone(S.people.find(x=>x.id===id));p.blocks.splice(+b.dataset.rmb,1);document.activeElement?.blur();await put('people',p)}
+});
+document.addEventListener('change',async e=>{
+  const el=e.target;
+  if(el.id==='day'&&el.value){day=el.value;sugg=[];render();return}
+  if(['fsOn','fsTime','fsWd'].includes(el.id)){try{S.feishu=(await api('PUT','/api/settings',{feishu:{enabled:$('#fsOn').checked,time:$('#fsTime').value,weekdaysOnly:$('#fsWd').checked}})).feishu;$('#fsMsg').textContent='Saved.'}catch(e){$('#fsMsg').textContent=e.message}return}
+  if(['open','close'].includes(el.id)){S.settings={...S.settings,open:$('#open').value||'07:30',close:$('#close').value||'15:30'};await putSettings();return}
+  if(el.id==='npFrom'){const src=S.people.find(x=>x.id===el.value);if(src&&src.team!==undefined)$('#npTeam').value=src.team;return}
+  if(el.dataset.tn||el.dataset.tt){const id=el.dataset.tn||el.dataset.tt;S.settings={...S.settings,teams:teams().map(t=>t.id!==id?t:el.dataset.tn?{...t,name:el.value.trim()||t.name}:{...t,target:Math.max(0,+el.value||0)})};await putSettings();return}
+  const pc=el.closest('.pc');if(!pc||(!el.dataset.k&&!el.dataset.b))return;
+  const p=structuredClone(S.people.find(x=>x.id===pc.dataset.id));if(!p)return;
+  if(el.dataset.k){
+    if(el.dataset.k==='start'&&el.value){const old=p.start;p.blocks=(p.blocks||[]).map(b=>b.start===old?{...b,start:el.value,end:toT(toM(el.value)+toM(b.end)-toM(b.start))}:b)}
+    if(el.dataset.k==='email')p.email=el.value.trim();
+    else if(el.dataset.k==='team')p.team=el.value;
+    else if(el.value||el.dataset.k==='name')p[el.dataset.k]=el.dataset.k==='name'?(el.value.trim()||p.name):el.value;
+  }else if(el.dataset.b){const i=+el.closest('.bl').dataset.i;if(el.value)p.blocks[i][el.dataset.b]=el.value}
+  await put('people',p);
+});
+document.addEventListener('focusout',()=>setTimeout(()=>{if(teamDirty)renderTeam()},0));
+document.addEventListener('input',e=>{if(['at','dur','who'].includes(e.target.id))preview()});
+document.addEventListener('change',e=>{if(['at','dur','who'].includes(e.target.id))preview()});
+
+renderLegend();render();
+api('GET','/api/me').then(me=>{S.me=me.email;return load()}).catch(e=>note('Could not load the schedule: '+e.message));
+setInterval(()=>{if(document.hidden)return;const a=document.activeElement;if(a&&a.matches('input,select,textarea')&&a.id!=='day')return;load().catch(()=>{})},20000);
+}
+</script>
+</body>
+</html>
