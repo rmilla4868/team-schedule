@@ -453,7 +453,11 @@ async function tick() {
 app.get('/healthz', (req, res) => res.send('ok'));
 app.get('/login', (req, res) => res.sendFile(path.join(__dirname, 'public', 'login.html')));
 app.get('/', wrap(async (req, res) => { if (!(await who(req))) return res.redirect('/login'); res.sendFile(path.join(__dirname, 'public', 'app.html')); }));
-app.use((err, req, res, next) => { console.error(err); res.status(500).json({ error: 'Something went wrong on the server.' }); });
+app.use((err, req, res, next) => {
+  console.error(req.method, req.path, err);
+  const code = err.status || err.statusCode || 500;
+  res.status(code).json({ error: (code === 500 ? 'Server error: ' : '') + (err.message || 'unknown problem') });
+});
 
 function describeDb() {
   const u = process.env.DATABASE_URL;
