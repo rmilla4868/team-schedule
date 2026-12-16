@@ -381,6 +381,13 @@ app.post('/api/feishu/test', need('manager'), wrap(async (req, res) => {
   const day = /^\d{4}-\d{2}-\d{2}$/.test(req.body.day || '') ? req.body.day : localNow().day;
   try { await sendFeishu(day); res.json({ ok: true }); } catch (e) { res.status(400).json({ error: e.message }); }
 }));
+app.post('/api/feishu/held', need('manager'), wrap(async (req, res) => {
+  const st = await store.get('settings', 'main'), f = st?.feishu || {}, held = f.held;
+  await store.put('settings', 'main', { ...st, feishu: { ...f, held: null } });
+  if (!held || !req.body.send) return res.json({ ok: true, sent: false });
+  try { await sendFeishu(held.day, held.changes); res.json({ ok: true, sent: true }); }
+  catch (e) { await store.put('settings', 'main', { ...(await store.get('settings', 'main')), feishu: { ...f, held } }); res.status(400).json({ error: e.message }); }
+}));
 app.get('/api/feishu/preview', need('manager'), wrap(async (req, res) => res.json(await buildCard(req.query.day || localNow().day))));
 
 /* ---------------- posting changes to today ---------------- */
@@ -428,9 +435,14 @@ async function flushChanges() {
   try {
     const st = await store.get('settings', 'main'), f = st?.feishu || {}, n = localNow();
     if (!process.env.FEISHU_WEBHOOK || !f.enabled || f.postChanges === false) return;
-    if (f.weekdaysOnly && (n.wd === 'Sat' || n.wd === 'Sun')) return;
-    // before the morning post, the morning post will already include these; after phones close, the day is over
-    if (n.hm < (f.time || '06:45') || n.hm >= (st.close || '15:30')) return;
+    const offDay = f.weekdaysOnly && (n.wd === 'Sat' || n.wd === 'Sun');
+    if (offDay || n.hm < (f.time || '06:45') || n.hm >= (st.close || '15:30')) {
+      // outside business hours: hold the changes and let a manager decide in the app
+      const prev = f.held && f.held.day === n.day ? f.held.changes : [];
+      await store.put('settings', 'main', { ...st, feishu: { ...f, held: { day: n.day, changes: [...prev, ...changes].slice(-30) } } });
+      console.log('Held ' + changes.length + ' change(s) for a manager to send or skip');
+      return;
+    }
     await sendFeishu(n.day, changes);
     console.log('Posted ' + changes.length + ' change(s) to Feishu');
   } catch (e) { console.error('Posting changes failed:', e.message); }
@@ -442,10 +454,11 @@ async function tick() {
     if (!f || !f.enabled || !process.env.FEISHU_WEBHOOK) return;
     const n = localNow();
     if (f.weekdaysOnly && (n.wd === 'Sat' || n.wd === 'Sun')) return;
+    if (f.held && f.held.day !== n.day) await store.put('settings', 'main', { ...st, feishu: { ...f, held: null } });
     if (n.hm < (f.time || '06:45') || f.lastSent === n.day) return;
     // only send within 2 hours of the set time, so a restart late in the day doesn't post a stale schedule
     if (m(n.hm) - m(f.time || '06:45') > 120) return;
-    await store.put('settings', 'main', { ...st, feishu: { ...f, lastSent: n.day } });
+    await store.put('settings', 'main', { ...st, feishu: { ...f, lastSent: n.day, held: null } });
     let err = '';
     try { await sendFeishu(n.day); console.log('Posted schedule to Feishu for ' + n.day); } catch (e) { err = e.message; console.error('Feishu post failed:', err); }
     const s2 = await store.get('settings', 'main');

@@ -69,6 +69,8 @@ header p{margin:6px 0 0;color:#b9c4e4;font-size:15px}
 .legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;color:var(--mute);margin-top:10px}
 .legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px}
 .mini{min-height:30px;padding:0 8px;font-size:13px;border-radius:8px}
+.held{margin-top:18px;padding:14px 16px;border-radius:14px;border:2px solid #f0a202;background:light-dark(#fff6df,#2a2008);display:grid;gap:10px}
+.held ul{margin:6px 0 0;padding-left:20px;font-size:15px}
 header .vw{background:#16295e;border-color:#2c4080}
 header .vw button{color:#fff;min-width:64px;min-height:38px}
 header .vw button.on{background:#fff;color:#0b1f4b}
@@ -92,6 +94,11 @@ header .vw button.on{background:#fff;color:#0b1f4b}
 @media(max-width:700px){.mc{min-height:64px}.mc .chip{display:none}.mc .cnt{display:inline-block;justify-self:start;font-size:13px;font-weight:700;color:#fff;background:var(--acc);border-radius:10px;padding:0 7px}}
 </style>
 <main class="wrap">
+<section class="held mgr" id="held" hidden>
+  <div><b>It’s outside business hours.</b> Send today’s updated schedule to Feishu?<ul id="heldList"></ul></div>
+  <div class="acts" style="margin:0"><button class="pri" id="heldSend">Send to Feishu</button><button id="heldSkip">Don’t send</button></div>
+  <p id="heldMsg" class="empty" style="margin:0"></p>
+</section>
 <section class="board" id="multi" hidden><div id="mv"></div></section>
 <section class="board" id="dayBoard">
   <div class="scroll"><div class="tl" id="tl"></div></div>
@@ -404,7 +411,13 @@ function render(){
   if(role==='member'){renderMe();return}
   renderWho();renderItems();renderSugg();renderTeam();preview();renderAdmin();
 }
+function renderHeld(){
+  const h=S.feishu&&S.feishu.held,show=role==='manager'&&h&&h.changes&&h.changes.length;
+  $('#held').hidden=!show;if(!show)return;
+  $('#heldList').innerHTML=h.changes.map(x=>`<li>${esc(x)}</li>`).join('');
+}
 function renderAdmin(){
+  renderHeld();
   $('#mgrs').innerHTML=S.managers.map(e=>`<div class="it"><span>${esc(e)}${e===S.me?' (you)':''}</span>${e===S.me?'':`<button class="mini" data-rmm="${esc(e)}">Remove</button>`}</div>`).join('');
   if($('#adminBox').contains(document.activeElement))return;
   const f=S.feishu||{};
@@ -428,13 +441,16 @@ async function api(method,url,body){
   if(!r.ok)throw new Error(j.error||('Error '+r.status));
   return j;
 }
+let heldT=null;const recheck=()=>{clearTimeout(heldT);heldT=setTimeout(()=>load().catch(()=>{}),66000)};
 async function put(col,obj){
+  recheck();
   const k=col==='people'?'people':'items',prev=S[k];
   S[k]=S[k].filter(x=>x.id!==obj.id).concat(obj);render();
   try{const saved=await api('PUT',`/api/${col}/${encodeURIComponent(obj.id)}`,obj);S[k]=S[k].map(x=>x.id===obj.id?saved:x);if(col==='people')await load()}
   catch(e){S[k]=prev;render();note('Could not save: '+e.message);throw e}
 }
 async function del(col,id){
+  recheck();
   const k=col==='people'?'people':'items',prev=S[k];
   S[k]=S[k].filter(x=>x.id!==id);render();
   try{await api('DELETE',`/api/${col}/${encodeURIComponent(id)}`)}catch(e){S[k]=prev;render();note('Could not delete: '+e.message)}
@@ -591,6 +607,7 @@ document.addEventListener('click',async e=>{
   else if(b.dataset.rmpw){if(!b.dataset.sure){b.dataset.sure='1';b.textContent='Tap again to remove login';return}try{await api('DELETE',`/api/people/${encodeURIComponent(b.dataset.rmpw)}/password`);await load()}catch(e){note(e.message)}}
   else if(b.id==='addM'){try{await api('POST','/api/managers',{email:$('#mEmail').value,password:$('#mPw').value});$('#mMsg').textContent='Added '+$('#mEmail').value+'.';$('#mEmail').value='';$('#mPw').value='';await load()}catch(e){$('#mMsg').textContent=e.message}}
   else if(b.dataset.rmm){if(!b.dataset.sure){b.dataset.sure='1';b.textContent='Tap again to remove';return}try{await api('DELETE','/api/managers/'+encodeURIComponent(b.dataset.rmm));await load()}catch(e){$('#mMsg').textContent=e.message}}
+  else if(b.id==='heldSend'||b.id==='heldSkip'){const send=b.id==='heldSend';b.disabled=true;try{const r=await api('POST','/api/feishu/held',{send});S.feishu={...S.feishu,held:null};renderHeld();note(r.sent?'Sent the updated schedule to Feishu.':'Okay, not sent.')}catch(e){$('#heldMsg').textContent=e.message}b.disabled=false}
   else if(b.id==='fsTest'){b.disabled=true;$('#fsMsg').textContent='Posting…';try{await api('POST','/api/feishu/test',{day});$('#fsMsg').textContent='Posted the schedule for '+parseDay(day).toLocaleDateString(undefined,{weekday:'long',month:'short',day:'numeric'})+' to Feishu.'}catch(e){$('#fsMsg').textContent=e.message}b.disabled=false}
   else if(b.id==='pwGo'){try{await api('POST','/api/password',{current:$('#pwCur').value,next:$('#pwNew').value});$('#pwCur').value='';$('#pwNew').value='';$('#pwMsg').textContent='Password changed.'}catch(e){$('#pwMsg').textContent=e.message}}
   else if(b.id==='logout'){try{await api('POST','/api/logout',{})}catch(e){}location.href='/login'}
