@@ -94,11 +94,33 @@ async function seed() {
     for (const [id, name, team, b] of P) await store.put('people', id, { id, name, team, email: '', order: ++i, start: '07:00', end: '15:30', blocks: b.map(([type, start, end]) => ({ type, start, end })) });
     console.log('Loaded the starting schedule.');
   }
+  await migrate();
   const ae = norm(process.env.ADMIN_EMAIL), ap = process.env.ADMIN_PASSWORD;
   if (ae && ap) {
     const u = await store.get('users', ae);
     if (!u || u.role !== 'manager') { await store.put('users', ae, { email: ae, role: 'manager', pw: hashPw(ap), ver: 1 }); console.log('Manager account ready: ' + ae); }
   }
+}
+
+// One-time data changes. Each runs once, then is remembered in settings.migrations.
+const MIGRATIONS = {
+  // Biweekly 1x1s from the manager's Lark calendar (next ones: Tue Dec 22 and Wed Dec 23, 2026)
+  '2026-12-1x1s': async () => {
+    const people = await store.all('people'), ids = new Set(people.map(p => p.id));
+    const list = [
+      ['payton', '2026-12-08', '09:00', '09:30'], ['robert', '2026-12-08', '10:00', '10:30'], ['elena', '2026-12-08', '11:00', '11:30'],
+      ['anthony', '2026-12-09', '09:00', '09:30'], ['haven', '2026-12-09', '10:00', '10:30'], ['helen', '2026-12-09', '10:30', '11:00'],
+    ];
+    for (const [person, date, start, end] of list) if (ids.has(person))
+      await store.put('items', '1x1-' + person, { id: '1x1-' + person, person, date, start, end, title: '1x1', repeat: 'biweekly' });
+  },
+};
+async function migrate() {
+  const st = (await store.get('settings', 'main')) || {};
+  const done = new Set(st.migrations || []);
+  let changed = false;
+  for (const [k, fn] of Object.entries(MIGRATIONS)) if (!done.has(k)) { await fn(); done.add(k); changed = true; console.log('Applied data update: ' + k); }
+  if (changed) await store.put('settings', 'main', { ...(await store.get('settings', 'main')), migrations: [...done] });
 }
 
 /* ---------------- app ---------------- */
@@ -212,7 +234,7 @@ app.put('/api/items/:id', need('manager'), wrap(async (req, res) => {
   if (!p) return res.status(400).json({ error: 'Unknown person' });
   const m = t => +t.slice(0, 2) * 60 + +t.slice(3);
   if ((p.blocks || []).some(x => x.type === 'lunch' && m(b.start) < m(x.end) && m(x.start) < m(b.end))) return res.status(400).json({ error: 'That overlaps a lunch. Lunches can’t be moved.' });
-  const it = { ...clean(b, ['date', 'person', 'title', 'start', 'end']), repeat: !!b.repeat, id: req.params.id };
+  const it = { ...clean(b, ['date', 'person', 'title', 'start', 'end']), repeat: normRep(b.repeat), id: req.params.id };
   await store.put('items', it.id, it);
   res.json(it);
 }));
@@ -260,6 +282,17 @@ app.delete('/api/managers/:email', need('manager'), wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
+/* ---------------- repeating items ---------------- */
+function normRep(r) { return r === true ? 'daily' : (['daily', 'weekly', 'biweekly'].includes(r) ? r : ''); }
+function occurs(i, d) {
+  if (i.date === d) return true;
+  const r = normRep(i.repeat);
+  if (!r || i.date > d) return false;
+  if (r === 'daily') return true;
+  const n = Math.round((Date.parse(d + 'T12:00:00Z') - Date.parse(i.date + 'T12:00:00Z')) / 864e5);
+  return n % (r === 'weekly' ? 7 : 14) === 0;
+}
+
 /* ---------------- Feishu daily post ---------------- */
 const m = t => +t.slice(0, 2) * 60 + +t.slice(3);
 const fmt = x => { let h = Math.floor(x / 60), mm = x % 60; const ap = h >= 12 ? 'PM' : 'AM'; h = h % 12 || 12; return h + ':' + String(mm).padStart(2, '0') + ' ' + ap; };
@@ -287,7 +320,7 @@ function localNow() {
 }
 async function buildCard(day) {
   const [people, all, st] = await Promise.all([store.all('people'), store.all('items'), store.get('settings', 'main')]);
-  const items = all.filter(i => i.date === day || (i.repeat && i.date <= day));
+  const items = all.filter(i => occurs(i, day));
   const teams = st?.teams || [], ids = new Set(teams.map(t => t.id));
   people.sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
   const groups = teams.map(t => ({ ...t, people: people.filter(p => p.team === t.id) }));

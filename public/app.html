@@ -37,7 +37,8 @@ header p{margin:6px 0 0;color:#b9c4e4;font-size:15px}
 <header><div class="wrap">
   <div><h1>Team schedule</h1><p id="sub">Loading the team…</p></div>
   <div class="nav">
-    <button id="prev" aria-label="Previous day">‹</button>
+    <div class="mode vw" role="group" aria-label="View"><button data-view="day" class="on" aria-pressed="true">Day</button><button data-view="week" aria-pressed="false">Week</button><button data-view="month" aria-pressed="false">Month</button></div>
+    <button id="prev" aria-label="Previous">‹</button>
     <input type="date" id="day" aria-label="Day">
     <button id="next" aria-label="Next day">›</button>
     <button id="today">Today</button>
@@ -68,9 +69,31 @@ header p{margin:6px 0 0;color:#b9c4e4;font-size:15px}
 .legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;color:var(--mute);margin-top:10px}
 .legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px}
 .mini{min-height:30px;padding:0 8px;font-size:13px;border-radius:8px}
+header .vw{background:#16295e;border-color:#2c4080}
+header .vw button{color:#fff;min-width:64px;min-height:38px}
+header .vw button.on{background:#fff;color:#0b1f4b}
+.wk{min-width:760px}
+.wg{display:grid;grid-template-columns:110px repeat(5,minmax(0,1fr));gap:6px;align-items:stretch}
+.wr{border-top:1px solid var(--line);padding:8px 0}
+.wr .nm{font-weight:700;align-self:center}
+.dh{min-height:40px;font-size:14px;font-weight:500;background:transparent;border-color:transparent}
+.dh b{font-size:18px}.dh.td{border-color:var(--acc)}.dh.sel{background:var(--bg)}
+.wc{display:grid;gap:4px;align-content:start}
+.mb{position:relative;height:16px;border-radius:4px;background:var(--bg);overflow:hidden}
+.mb i{position:absolute;top:0;bottom:0}
+.mb i.email{background:var(--email)}.mb i.phones{background:var(--phones)}.mb i.break{background:var(--break)}.mb i.lunch{background:var(--lunch)}.mb i.task{background:var(--task)}.mb i.other{background:var(--other)}
+.chip{display:block;font-size:13px;line-height:1.3;padding:2px 6px;border-radius:5px;background:light-dark(#fde3ee,#4a1030);color:light-dark(#8a0a3b,#ffc2da);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mg{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px}
+.mh{font-size:13px;font-weight:700;color:var(--mute);text-align:center;padding:4px 0}
+.mc{min-height:104px;border:1px solid var(--line);border-radius:8px;padding:4px;display:grid;align-content:start;gap:3px;text-align:start;background:var(--panel);font-weight:400;cursor:pointer}
+.mc.out{opacity:.45}.mc.we{background:var(--bg)}.mc.td{border-color:var(--acc);border-width:2px}
+.mc .dn{font-weight:700;font-size:14px}
+.mc .cnt{display:none}
+@media(max-width:700px){.mc{min-height:64px}.mc .chip{display:none}.mc .cnt{display:inline-block;justify-self:start;font-size:13px;font-weight:700;color:#fff;background:var(--acc);border-radius:10px;padding:0 7px}}
 </style>
 <main class="wrap">
-<section class="board">
+<section class="board" id="multi" hidden><div id="mv"></div></section>
+<section class="board" id="dayBoard">
   <div class="scroll"><div class="tl" id="tl"></div></div>
   <div class="legend" id="legend"></div>
   <p id="note"></p>
@@ -123,7 +146,7 @@ label{display:grid;gap:4px;font-size:13px;font-weight:700;color:var(--mute)}
       <label class="man" hidden>Start at<input type="time" id="at" step="900" value="10:00"></label>
     </div>
     <div id="prev" class="prev man" hidden></div>
-    <div class="acts"><label class="chk"><input type="checkbox" id="rep"> Repeat every day</label></div>
+    <div class="f" style="margin-top:10px"><label>Repeats<select id="rep"><option value="">Doesn’t repeat</option><option value="daily">Every day</option><option value="weekly">Every week</option><option value="biweekly">Every 2 weeks</option></select></label></div>
     <div class="acts"><button class="pri" id="go">Add automatically</button><button id="find" class="auto">Show other times</button></div>
     <p id="addMsg" style="margin:10px 0 0"></p>
     <div id="sugg"></div>
@@ -229,7 +252,14 @@ const TYPES=['email','break','lunch','other'];
 let S={people:[],items:[],logins:[],managers:[],feishu:{},feishuReady:false,settings:{minCov:2,open:'07:30',close:'15:30',teams:[{id:'en',name:'English',target:2},{id:'zh',name:'Mandarin',target:2}]}},day=ymd(new Date()),sugg=[],R0=420,R1=960,teamDirty=false,role='loading';
 
 const people=()=>[...S.people].sort((a,b)=>(a.order??99)-(b.order??99)||a.name.localeCompare(b.name));
-const dayItems=()=>S.items.filter(i=>i.date===day||(i.repeat&&i.date<=day));
+const REP={daily:'every day',weekly:'every week',biweekly:'every 2 weeks'};
+const repOf=i=>i.repeat===true?'daily':(REP[i.repeat]?i.repeat:'');
+function occurs(i,d){
+  if(i.date===d)return true;
+  const r=repOf(i);if(!r||i.date>d)return false;if(r==='daily')return true;
+  const n=Math.round((parseDay(d)-parseDay(i.date))/864e5);return n%(r==='weekly'?7:14)===0;
+}
+const dayItems=(d=day)=>S.items.filter(i=>occurs(i,d));
 function stat(p,m,items){
   if(m<toM(p.start)||m>=toM(p.end))return null;
   for(const b of p.blocks||[])if(b.type==='lunch'&&m>=toM(b.start)&&m<toM(b.end))return{type:'lunch',label:b.label||'Lunch'};
@@ -297,7 +327,7 @@ function renderWho(){
 }
 function renderItems(){
   const its=dayItems().sort((a,b)=>toM(a.start)-toM(b.start)),byId=Object.fromEntries(S.people.map(p=>[p.id,p.name]));
-  $('#items').innerHTML=its.length?its.map(i=>`<div class="it"><div><b>${esc(i.title)}</b><small>${esc(byId[i.person]||'Removed person')} · ${fmt(toM(i.start))}–${fmt(toM(i.end))}${i.repeat?' · every day':''}</small></div><div class="acts" style="margin:0"><button class="mini" data-inv="${esc(i.id)}">Invite</button><button class="mini" data-del="${esc(i.id)}">Remove</button></div></div>`).join(''):'<p class="empty">Nothing added yet.</p>';
+  $('#items').innerHTML=its.length?its.map(i=>`<div class="it"><div><b>${esc(i.title)}</b><small>${esc(byId[i.person]||'Removed person')} · ${fmt(toM(i.start))}–${fmt(toM(i.end))}${repOf(i)?' · '+REP[repOf(i)]:''}</small></div><div class="acts" style="margin:0"><button class="mini" data-inv="${esc(i.id)}">Invite</button><button class="mini" data-del="${esc(i.id)}">Remove</button></div></div>`).join(''):'<p class="empty">Nothing added yet.</p>';
   $('#exp').innerHTML=people().map(p=>`<button class="mini" data-exp="${esc(p.id)}">${esc(p.name)}</button>`).join('')+(S.people.length?'<button class="mini" data-exp="*">Whole team</button>':'');
   $('#invB').innerHTML=people().map(p=>`<button class="mini" data-dinv="${esc(p.id)}">${esc(p.name)}</button>`).join('')+(S.people.length?'<button class="mini pri" data-dinv="*">Whole team</button>':'');
   const miss=people().filter(p=>!p.email).map(p=>p.name);
@@ -331,8 +361,44 @@ function renderMe(){
   $('#meList').innerHTML=segs(p,items).map(s=>`<div class="ag"><span>${fmt(s.s)}–${fmt(s.e)}</span><span><i style="background:var(--${esc(s.type)})"></i>${esc(s.label)}</span></div>`).join('')||'<p class="empty">No shift this day.</p>';
   $('#meActs').innerHTML=`<button class="pri" data-exp="${esc(p.id)}">Add my day to Outlook</button>`;
 }
+let view='day';
+function applyVis(){
+  const isDay=view==='day';
+  $('#dayBoard').hidden=!isDay;$('#multi').hidden=isDay;
+  document.querySelectorAll('.cols.mgr').forEach(el=>el.hidden=!(isDay&&role==='manager'));
+  $('#meBox').hidden=!(isDay&&role==='member');
+  document.querySelectorAll('[data-view]').forEach(b=>{b.classList.toggle('on',b.dataset.view===view);b.setAttribute('aria-pressed',b.dataset.view===view)});
+}
+const wkStart=d=>{const x=parseDay(d);x.setDate(x.getDate()-(x.getDay()+6)%7);return x};
+const plus=(x,n)=>{const y=new Date(x);y.setDate(y.getDate()+n);return y};
+function miniBar(p,items){return`<div class="mb">${segs(p,items).map(s=>`<i class="${esc(s.type)}" style="left:${pct(s.s)};width:${pct(R0+s.e-s.s)}" title="${esc(s.label)} · ${fmt(s.s)}–${fmt(s.e)}"></i>`).join('')}</div>`}
+function renderWeek(){
+  range();
+  const m0=wkStart(day),ds=[0,1,2,3,4].map(i=>ymd(plus(m0,i))),today=ymd(new Date());
+  const head=`<div class="wg"><div></div>${ds.map(d=>`<button class="dh${d===today?' td':''}${d===day?' sel':''}" data-goto="${d}">${parseDay(d).toLocaleDateString(undefined,{weekday:'short'})} <b>${parseDay(d).getDate()}</b></button>`).join('')}</div>`;
+  const gs=role==='member'?[{name:'',people:people()}]:groups();
+  const its=Object.fromEntries(ds.map(d=>[d,dayItems(d)]));
+  $('#mv').innerHTML=`<div class="scroll"><div class="wk">${head}${gs.map(g=>`${g.name?`<div class="tm">${esc(g.name)}</div>`:''}${g.people.map(p=>`<div class="wg wr"><div class="nm">${esc(p.name)}</div>${ds.map(d=>`<div class="wc">${miniBar(p,its[d])}${its[d].filter(i=>i.person===p.id).sort((a,b)=>toM(a.start)-toM(b.start)).map(i=>`<span class="chip" title="${esc(i.title)}">${fmt(toM(i.start))} ${esc(i.title)}</span>`).join('')}</div>`).join('')}</div>`).join('')}`).join('')||'<p class="empty">No schedule yet.</p>'}</div></div><p class="empty" style="margin:10px 0 0">Tap a day to open it.</p>`;
+  $('#sub').textContent='Week of '+parseDay(ds[0]).toLocaleDateString(undefined,{month:'long',day:'numeric'})+' – '+parseDay(ds[4]).toLocaleDateString(undefined,{month:'long',day:'numeric'});
+}
+function renderMonth(){
+  const d0=parseDay(day),first=new Date(d0.getFullYear(),d0.getMonth(),1),start=wkStart(ymd(first)),today=ymd(new Date()),byId=Object.fromEntries(S.people.map(p=>[p.id,p.name]));
+  const last=new Date(d0.getFullYear(),d0.getMonth()+1,0),weeks=Math.ceil(((last-start)/864e5+1)/7);
+  let cells='';
+  for(let i=0;i<weeks*7;i++){
+    const x=plus(start,i),d=ymd(x),out=x.getMonth()!==d0.getMonth(),we=i%7>4;
+    const its=we?[]:dayItems(d).filter(it=>S.people.some(p=>p.id===it.person)).sort((a,b)=>toM(a.start)-toM(b.start));
+    const max=4,more=its.length-max;
+    cells+=`<button class="mc${out?' out':''}${we?' we':''}${d===today?' td':''}" data-goto="${d}" aria-label="${x.toLocaleDateString(undefined,{weekday:'long',month:'long',day:'numeric'})}${its.length?', '+its.length+' items':''}"><span class="dn">${x.getDate()}</span>${its.length?`<span class="cnt">${its.length}</span>`:''}${its.slice(0,max).map(it=>`<span class="chip" title="${esc(byId[it.person]+' · '+it.title)}">${fmt(toM(it.start)).replace(/ [AP]M/,'')} ${role==='member'?'':esc(byId[it.person])+' · '}${esc(it.title)}</span>`).join('')}${more>0?`<span class="chip">+${more} more</span>`:''}</button>`;
+  }
+  $('#mv').innerHTML=`<div class="mg">${['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(w=>`<div class="mh">${w}</div>`).join('')}${cells}</div><p class="empty" style="margin:10px 0 0">Shows added items like 1x1s and trainings. Tap a day to open it.</p>`;
+  $('#sub').textContent=d0.toLocaleDateString(undefined,{month:'long',year:'numeric'});
+}
 function render(){
-  $('#day').value=day;renderTL();
+  $('#day').value=day;applyVis();
+  if(view==='week'){renderWeek();if(role==='manager')renderTeam(),renderAdmin();return}
+  if(view==='month'){renderMonth();if(role==='manager')renderTeam(),renderAdmin();return}
+  renderTL();
   if(role==='member'){renderMe();return}
   renderWho();renderItems();renderSugg();renderTeam();preview();renderAdmin();
 }
@@ -348,6 +414,7 @@ function setRole(r){
   document.querySelectorAll('#legend span').forEach(sp=>{if(/Coverage/.test(sp.textContent))sp.hidden=r==='member'});
   document.querySelectorAll('.mgr').forEach(el=>el.hidden=r!=='manager');
   $('#meBox').hidden=r!=='member';
+  applyVis();
 }
 
 /* data */
@@ -424,7 +491,7 @@ function setMode(m){
 }
 async function addItem(p,t,dur,why){
   const id=uid(),title=$('#t').value.trim()||'Task';
-  try{await put('items',{id,date:day,person:p.id,title,start:toT(t),end:toT(t+dur),repeat:$('#rep').checked})}catch(e){$('#addMsg').textContent='Not added: '+e.message;return}
+  try{await put('items',{id,date:day,person:p.id,title,start:toT(t),end:toT(t+dur),repeat:$('#rep').value})}catch(e){$('#addMsg').textContent='Not added: '+e.message;return}
   $('#t').value='';sugg=[];renderSugg();
   const m=$('#addMsg');m.textContent='';const sp=document.createElement('span');sp.textContent=`Added ${title} for ${p.name}, ${fmt(t)}–${fmt(t+dur)}. ${why||''}`;
   const u=document.createElement('button');u.className='mini';u.dataset.undo=id;u.textContent='Undo';m.append(sp,u);
@@ -500,7 +567,9 @@ async function inviteItem(id){
 /* events */
 document.addEventListener('click',async e=>{
   const b=e.target.closest('button');if(!b)return;
-  if(b.id==='prev'||b.id==='next'){const d=parseDay(day);d.setDate(d.getDate()+(b.id==='prev'?-1:1));day=ymd(d);sugg=[];render()}
+  if(b.id==='prev'||b.id==='next'){const k=b.id==='prev'?-1:1,d=parseDay(day);if(view==='month'){d.setDate(1);d.setMonth(d.getMonth()+k)}else d.setDate(d.getDate()+k*(view==='week'?7:1));day=ymd(d);sugg=[];render()}
+  else if(b.dataset.view){view=b.dataset.view;sugg=[];render()}
+  else if(b.dataset.goto){day=b.dataset.goto;view='day';sugg=[];render();scrollTo({top:0})}
   else if(b.id==='today'){day=ymd(new Date());sugg=[];render()}
   else if(b.id==='find')find();
   else if(b.id==='mAuto'||b.id==='mMan')setMode(b.id==='mAuto'?'auto':'man');
