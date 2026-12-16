@@ -14,9 +14,18 @@ if (!process.env.SESSION_SECRET) console.warn('SESSION_SECRET is not set: everyo
 let store;
 if (process.env.DATABASE_URL) {
   const { Pool } = require('pg');
-  const pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: process.env.PGSSL === 'off' ? false : (process.env.DATABASE_URL.includes('railway.internal') ? false : { rejectUnauthorized: false }) });
+  // Railway's private address (*.railway.internal) doesn't use SSL; public addresses usually do.
+  let useSsl = process.env.PGSSL === 'off' ? false : !process.env.DATABASE_URL.includes('railway.internal');
+  const mkPool = () => new Pool({ connectionString: process.env.DATABASE_URL, ssl: useSsl ? { rejectUnauthorized: false } : false, connectionTimeoutMillis: 10000 });
+  let pool = mkPool();
   store = {
-    async init() { await pool.query('CREATE TABLE IF NOT EXISTS docs (col TEXT NOT NULL, id TEXT NOT NULL, data JSONB NOT NULL, PRIMARY KEY (col, id))'); },
+    async init() {
+      try { await pool.query('CREATE TABLE IF NOT EXISTS docs (col TEXT NOT NULL, id TEXT NOT NULL, data JSONB NOT NULL, PRIMARY KEY (col, id))'); }
+      catch (e) {
+        if (/ssl/i.test(e.message)) { useSsl = !useSsl; await pool.end().catch(() => {}); pool = mkPool(); console.log('Retrying the database ' + (useSsl ? 'with' : 'without') + ' SSL.'); }
+        throw e;
+      }
+    },
     async all(col) { return (await pool.query('SELECT data FROM docs WHERE col=$1', [col])).rows.map(r => r.data); },
     async get(col, id) { const r = await pool.query('SELECT data FROM docs WHERE col=$1 AND id=$2', [col, id]); return r.rows[0] ? r.rows[0].data : null; },
     async put(col, id, data) { await pool.query('INSERT INTO docs (col,id,data) VALUES ($1,$2,$3) ON CONFLICT (col,id) DO UPDATE SET data=EXCLUDED.data', [col, id, data]); },
@@ -348,7 +357,27 @@ app.get('/login', (req, res) => res.sendFile(path.join(__dirname, 'public', 'log
 app.get('/', wrap(async (req, res) => { if (!(await who(req))) return res.redirect('/login'); res.sendFile(path.join(__dirname, 'public', 'app.html')); }));
 app.use((err, req, res, next) => { console.error(err); res.status(500).json({ error: 'Something went wrong on the server.' }); });
 
-store.init().then(seed).then(() => {
-  app.listen(PORT, () => console.log('Team schedule running on port ' + PORT + ' (' + TZ + ')'));
+function describeDb() {
+  const u = process.env.DATABASE_URL;
+  if (!u) return 'not set';
+  if (u.includes('${{')) return 'still contains ${{ }} (Railway did not fill it in: check the database name matches)';
+  try { const x = new URL(u); return `${x.protocol}//${x.hostname}:${x.port || 5432}`; } catch { return 'not a valid address (it should start with postgresql://)'; }
+}
+async function start() {
+  console.log('Database address: ' + describeDb());
+  for (let i = 1; ; i++) {
+    try { await store.init(); break; }
+    catch (e) {
+      console.error(`Could not connect to the database (try ${i} of 10): ${e.message}`);
+      if (i >= 10) {
+        console.error('Giving up. In Railway, open team-schedule > Variables and check DATABASE_URL is exactly ${{Postgres.DATABASE_URL}}');
+        process.exit(1);
+      }
+      await new Promise(r => setTimeout(r, 3000));
+    }
+  }
+  await seed();
+  app.listen(PORT, '0.0.0.0', () => console.log('Team schedule running on port ' + PORT + ' (' + TZ + ')'));
   setInterval(tick, 60e3); tick();
-}).catch(e => { console.error('Could not start:', e); process.exit(1); });
+}
+start().catch(e => { console.error('Could not start:', e.message); process.exit(1); });
