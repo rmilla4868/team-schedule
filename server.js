@@ -131,7 +131,8 @@ app.use((req, res, next) => { res.setHeader('X-Content-Type-Options', 'nosniff')
 
 // mutations must be JSON (stops cross-site form posts)
 app.use('/api', (req, res, next) => {
-  if (req.method !== 'GET' && !req.is('application/json')) return res.status(415).json({ error: 'JSON only' });
+  // DELETE carries no body, and browsers can't send it cross-site without permission, so only check POST/PUT/PATCH
+  if (['POST', 'PUT', 'PATCH'].includes(req.method) && !req.is('application/json')) return res.status(415).json({ error: 'JSON only' });
   next();
 });
 
@@ -218,12 +219,14 @@ app.put('/api/people/:id', need('manager'), wrap(async (req, res) => {
     if (u && u.role === 'member') { await store.del('users', u.email); if (p.email && !(await store.get('users', p.email))) await store.put('users', p.email, { ...u, email: p.email, ver: (u.ver || 1) + 1 }); }
   }
   await store.put('people', p.id, p);
+  notePerson(old, p);
   res.json(p);
 }));
 app.delete('/api/people/:id', need('manager'), wrap(async (req, res) => {
   const p = await store.get('people', req.params.id);
   if (p && p.email) { const u = await store.get('users', norm(p.email)); if (u && u.role === 'member') await store.del('users', u.email); }
   await store.del('people', req.params.id);
+  if (p) notePerson(p, null);
   for (const i of await store.all('items')) if (i.person === req.params.id) await store.del('items', i.id);
   res.json({ ok: true });
 }));
@@ -235,10 +238,17 @@ app.put('/api/items/:id', need('manager'), wrap(async (req, res) => {
   const m = t => +t.slice(0, 2) * 60 + +t.slice(3);
   if ((p.blocks || []).some(x => x.type === 'lunch' && m(b.start) < m(x.end) && m(x.start) < m(b.end))) return res.status(400).json({ error: 'That overlaps a lunch. Lunches can’t be moved.' });
   const it = { ...clean(b, ['date', 'person', 'title', 'start', 'end']), repeat: normRep(b.repeat), id: req.params.id };
+  const oldIt = await store.get('items', it.id);
   await store.put('items', it.id, it);
+  noteItem(oldIt, it, p);
   res.json(it);
 }));
-app.delete('/api/items/:id', need('manager'), wrap(async (req, res) => { await store.del('items', req.params.id); res.json({ ok: true }); }));
+app.delete('/api/items/:id', need('manager'), wrap(async (req, res) => {
+  const it = await store.get('items', req.params.id);
+  await store.del('items', req.params.id);
+  if (it) noteItem(it, null, await store.get('people', it.person));
+  res.json({ ok: true });
+}));
 app.put('/api/settings', need('manager'), wrap(async (req, res) => {
   const old = (await store.get('settings', 'main')) || {};
   const b = req.body, s = { ...old };
@@ -246,7 +256,7 @@ app.put('/api/settings', need('manager'), wrap(async (req, res) => {
   if (okT(b.close || '')) s.close = b.close;
   if (b.minCov !== undefined) s.minCov = Math.max(0, +b.minCov || 0);
   if (Array.isArray(b.teams)) s.teams = b.teams.map(t => ({ id: String(t.id).slice(0, 64), name: String(t.name || 'Team').slice(0, 60), target: Math.max(0, +t.target || 0) }));
-  if (b.feishu) s.feishu = { ...(old.feishu || {}), enabled: !!b.feishu.enabled, time: okT(b.feishu.time || '') ? b.feishu.time : (old.feishu?.time || '06:45'), weekdaysOnly: !!b.feishu.weekdaysOnly };
+  if (b.feishu) s.feishu = { ...(old.feishu || {}), enabled: !!b.feishu.enabled, time: okT(b.feishu.time || '') ? b.feishu.time : (old.feishu?.time || '06:45'), weekdaysOnly: !!b.feishu.weekdaysOnly, postChanges: b.feishu.postChanges !== false };
   await store.put('settings', 'main', s);
   res.json(s);
 }));
@@ -318,7 +328,7 @@ function localNow() {
   const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', weekday: 'short' }).formatToParts(new Date()).map(p => [p.type, p.value]));
   return { day: `${parts.year}-${parts.month}-${parts.day}`, hm: `${parts.hour}:${parts.minute}`, wd: parts.weekday };
 }
-async function buildCard(day) {
+async function buildCard(day, changes) {
   const [people, all, st] = await Promise.all([store.all('people'), store.all('items'), store.get('settings', 'main')]);
   const items = all.filter(i => occurs(i, day));
   const teams = st?.teams || [], ids = new Set(teams.map(t => t.id));
@@ -328,7 +338,9 @@ async function buildCard(day) {
   if (rest.length) groups.push({ name: teams.length ? 'No team' : 'Team', people: rest });
   const d = new Date(day + 'T12:00:00Z');
   const title = 'Schedule for ' + d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' });
-  const els = [{ tag: 'div', text: { tag: 'lark_md', content: '🟨 Email  🟦 Phones  🟥 Break  🟫 Lunch  🟪 Added\nEach square is 30 minutes.' } }];
+  const els = [];
+  if (changes && changes.length) els.push({ tag: 'div', text: { tag: 'lark_md', content: '**What changed**\n' + changes.map(c => '• ' + esc(c)).join('\n') } }, { tag: 'hr' });
+  els.push({ tag: 'div', text: { tag: 'lark_md', content: '🟨 Email  🟦 Phones  🟥 Break  🟫 Lunch  🟪 Added\nEach square is 30 minutes.' } });
   for (const g of groups.filter(g => g.people.length)) {
     els.push({ tag: 'hr' });
     els.push({ tag: 'div', text: { tag: 'lark_md', content: `**${esc(g.name)}**` } });
@@ -345,12 +357,12 @@ async function buildCard(day) {
     }
   }
   if (process.env.APP_URL) els.push({ tag: 'action', actions: [{ tag: 'button', type: 'primary', text: { tag: 'plain_text', content: 'Open the schedule' }, url: process.env.APP_URL }] });
-  return { config: { wide_screen_mode: true }, header: { template: 'blue', title: { tag: 'plain_text', content: title } }, elements: els };
+  return { config: { wide_screen_mode: true }, header: { template: changes ? 'orange' : 'blue', title: { tag: 'plain_text', content: (changes ? 'Updated: ' : '') + title } }, elements: els };
 }
-async function sendFeishu(day) {
+async function sendFeishu(day, changes) {
   const url = process.env.FEISHU_WEBHOOK;
   if (!url) throw new Error('FEISHU_WEBHOOK is not set in Railway.');
-  const body = { msg_type: 'interactive', card: await buildCard(day) };
+  const body = { msg_type: 'interactive', card: await buildCard(day, changes) };
   if (process.env.FEISHU_SECRET) {
     const ts = Math.floor(Date.now() / 1000).toString();
     body.timestamp = ts;
@@ -366,6 +378,59 @@ app.post('/api/feishu/test', need('manager'), wrap(async (req, res) => {
   try { await sendFeishu(day); res.json({ ok: true }); } catch (e) { res.status(400).json({ error: e.message }); }
 }));
 app.get('/api/feishu/preview', need('manager'), wrap(async (req, res) => res.json(await buildCard(req.query.day || localNow().day))));
+
+/* ---------------- posting changes to today ---------------- */
+// Changes are collected for a minute (up to 3 minutes while edits keep coming) and posted as one updated card.
+const pending = new Map(); let pendT = null, pendFirst = 0, seq = 0;
+const span = (a, b) => `${fmt(m(a))}–${fmt(m(b))}`;
+function queue(key, text) {
+  if (text === null) pending.delete(key); else pending.set(key, text);
+  clearTimeout(pendT);
+  if (!pending.size) { pendFirst = 0; return; }
+  if (!pendFirst) pendFirst = Date.now();
+  const d = +process.env.CHANGE_DELAY_MS || 60e3, wait = Math.max(0, Math.min(d, pendFirst + 3 * d - Date.now()));
+  pendT = setTimeout(flushChanges, wait);
+}
+function noteItem(oldIt, it, p) {
+  const today = localNow().day, name = p ? p.name : 'Someone';
+  const was = oldIt && occurs(oldIt, today), now = it && occurs(it, today), key = 'item:' + (it || oldIt).id;
+  const prev = pending.get(key);
+  if (!was && !now) return;
+  if (!was && now) return queue(key, `Added: ${it.title} for ${name}, ${span(it.start, it.end)}`);
+  if (was && !now) return queue(key, prev && prev.startsWith('Added:') ? null : `Removed: ${name}’s ${oldIt.title} (${span(oldIt.start, oldIt.end)})`);
+  if (oldIt.start !== it.start || oldIt.end !== it.end || oldIt.title !== it.title || oldIt.person !== it.person)
+    return queue(key, prev && prev.startsWith('Added:') ? `Added: ${it.title} for ${name}, ${span(it.start, it.end)}` : `Changed: ${name}’s ${it.title} is now ${span(it.start, it.end)} (was ${span(oldIt.start, oldIt.end)})`);
+}
+function notePerson(a, b) {
+  if (!a && b) return queue('person:' + b.id + ':new', `Added ${b.name} to the schedule (${span(b.start, b.end)})`);
+  if (a && !b) return queue('person:' + a.id + ':' + (++seq), `Removed ${a.name} from the schedule`);
+  const out = [];
+  if (a.start !== b.start || a.end !== b.end) out.push(`shift is now ${span(b.start, b.end)} (was ${span(a.start, a.end)})`);
+  if (a.team !== b.team) out.push('moved to another team');
+  const bs = x => `${x.type}|${x.start}|${x.end}`, A = (a.blocks || []).map(bs), B = (b.blocks || []).map(bs);
+  const gone = (a.blocks || []).filter(x => !B.includes(bs(x))), added = (b.blocks || []).filter(x => !A.includes(bs(x)));
+  for (const x of added) {
+    const lab = x.label || LABEL[x.type] || x.type, i = gone.findIndex(g => g.type === x.type);
+    if (i >= 0) { const g = gone.splice(i, 1)[0]; out.push(`${lab.toLowerCase()} moved to ${span(x.start, x.end)} (was ${span(g.start, g.end)})`); }
+    else out.push(`new ${lab.toLowerCase()} ${span(x.start, x.end)}`);
+  }
+  for (const g of gone) out.push(`${(g.label || LABEL[g.type] || g.type).toLowerCase()} at ${span(g.start, g.end)} removed`);
+  if (a.name !== b.name) out.push(`renamed from ${a.name}`);
+  if (out.length) queue('person:' + b.id + ':' + (++seq), `${b.name}: ${out.join('; ')}`);
+}
+async function flushChanges() {
+  const changes = [...pending.values()]; pending.clear(); pendFirst = 0;
+  if (!changes.length) return;
+  try {
+    const st = await store.get('settings', 'main'), f = st?.feishu || {}, n = localNow();
+    if (!process.env.FEISHU_WEBHOOK || !f.enabled || f.postChanges === false) return;
+    if (f.weekdaysOnly && (n.wd === 'Sat' || n.wd === 'Sun')) return;
+    // before the morning post, the morning post will already include these; after phones close, the day is over
+    if (n.hm < (f.time || '06:45') || n.hm >= (st.close || '15:30')) return;
+    await sendFeishu(n.day, changes);
+    console.log('Posted ' + changes.length + ' change(s) to Feishu');
+  } catch (e) { console.error('Posting changes failed:', e.message); }
+}
 
 async function tick() {
   try {

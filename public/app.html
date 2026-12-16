@@ -221,6 +221,8 @@ details.card summary{font-family:"Red Hat Display",system-ui,sans-serif;font-siz
     <label>Post at<input type="time" id="fsTime" step="300"></label>
   </div>
   <label class="chk" style="margin-top:8px"><input type="checkbox" id="fsWd"> Weekdays only</label>
+  <label class="chk" style="margin-top:8px"><input type="checkbox" id="fsCh"> Repost when today’s schedule changes</label>
+  <p class="empty" style="margin:2px 0 0;font-size:13px">Sends the full schedule with what changed, about a minute after the last edit. Only between the morning post and phones close.</p>
   <div class="acts"><button class="mini" id="fsTest">Post this day’s schedule now</button></div>
   <p id="fsMsg" class="empty" style="margin:6px 0 0"></p>
 </details>
@@ -407,7 +409,7 @@ function renderAdmin(){
   if($('#adminBox').contains(document.activeElement))return;
   const f=S.feishu||{};
   $('#fsReady').textContent=S.feishuReady?(f.lastResult?'Last post: '+f.lastResult:'Ready. Nothing posted yet.'):'Not connected yet: add FEISHU_WEBHOOK in Railway’s Variables (see the setup guide).';
-  $('#fsOn').checked=!!f.enabled;$('#fsTime').value=f.time||'06:45';$('#fsWd').checked=f.weekdaysOnly!==false;
+  $('#fsOn').checked=!!f.enabled;$('#fsCh').checked=f.postChanges!==false;$('#fsTime').value=f.time||'06:45';$('#fsWd').checked=f.weekdaysOnly!==false;
 }
 function setRole(r){
   role=r;$('#pwBox').hidden=false;$('#pwBox').style.marginTop='18px';
@@ -618,7 +620,7 @@ document.addEventListener('click',async e=>{
 document.addEventListener('change',async e=>{
   const el=e.target;
   if(el.id==='day'&&el.value){day=el.value;sugg=[];render();return}
-  if(['fsOn','fsTime','fsWd'].includes(el.id)){try{S.feishu=(await api('PUT','/api/settings',{feishu:{enabled:$('#fsOn').checked,time:$('#fsTime').value,weekdaysOnly:$('#fsWd').checked}})).feishu;$('#fsMsg').textContent='Saved.'}catch(e){$('#fsMsg').textContent=e.message}return}
+  if(['fsOn','fsTime','fsWd','fsCh'].includes(el.id)){try{S.feishu=(await api('PUT','/api/settings',{feishu:{enabled:$('#fsOn').checked,time:$('#fsTime').value,weekdaysOnly:$('#fsWd').checked,postChanges:$('#fsCh').checked}})).feishu;$('#fsMsg').textContent='Saved.'}catch(e){$('#fsMsg').textContent=e.message}return}
   if(['open','close'].includes(el.id)){S.settings={...S.settings,open:$('#open').value||'07:30',close:$('#close').value||'15:30'};await putSettings();return}
   if(el.id==='npFrom'){const src=S.people.find(x=>x.id===el.value);if(src&&src.team!==undefined)$('#npTeam').value=src.team;return}
   if(el.dataset.tn||el.dataset.tt){const id=el.dataset.tn||el.dataset.tt;S.settings={...S.settings,teams:teams().map(t=>t.id!==id?t:el.dataset.tn?{...t,name:el.value.trim()||t.name}:{...t,target:Math.max(0,+el.value||0)})};await putSettings();return}
