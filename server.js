@@ -363,8 +363,9 @@ async function refreshTimeoff() {
     if (!r.ok) throw new Error('Rippling answered ' + r.status);
     const txt = await r.text();
     if (!txt.includes('BEGIN:VCALENDAR')) throw new Error('That link didn’t return a calendar feed');
-    const events = parseIcs(txt), people = await store.all('people');
+    const events = parseIcs(txt), people = await store.all('people'), before = timeoff.entries, hadData = !!timeoff.fetchedAt;
     timeoff = { entries: matchTimeoff(events, people), fetchedAt: Date.now(), error: '', found: events.length };
+    if (hadData) noteTimeoff(before, timeoff.entries, people).catch(e => console.error('Time-off notice failed:', e.message));
     await store.put('timeoff', 'cache', { events, fetchedAt: timeoff.fetchedAt });
     console.log(`Rippling: ${events.length} entries, ${timeoff.entries.length} for your team`);
   } catch (e) {
@@ -375,6 +376,26 @@ async function refreshTimeoff() {
 async function rematchTimeoff() { // after people change, re-match from the saved feed without refetching
   const c = await store.get('timeoff', 'cache');
   if (c && c.events) timeoff = { ...timeoff, entries: matchTimeoff(c.events, await store.all('people')), fetchedAt: timeoff.fetchedAt || c.fetchedAt, found: c.events.length };
+}
+// Tell Feishu when Rippling adds or removes time off for today (or the next workday, after hours)
+async function noteTimeoff(before, after, people) {
+  const st = await store.get('settings', 'main'), w = windowState(st);
+  if (!process.env.FEISHU_WEBHOOK || !w.f.enabled || w.f.postChanges === false) return;
+  const key = t => [t.person, t.from, t.to, t.start, t.end, t.label].join('|');
+  const A = new Map(before.map(t => [key(t), t])), B = new Map(after.map(t => [key(t), t]));
+  const byId = Object.fromEntries(people.map(p => [p.id, p]));
+  const days = w.open ? [w.today] : [...new Set([w.today, w.next])], held = [];
+  const hours = (t, p) => t.start || t.end ? `, ${fmt(t.start ? m(t.start) : m(p.start))}–${fmt(t.end ? m(t.end) : m(p.end))}` : '';
+  for (const d of days) {
+    const when = d === w.today ? ' today' : ` on ${dayName(d)}`, on = t => d >= t.from && d <= t.to;
+    const notes = [];
+    for (const [k, t] of B) if (!A.has(k) && on(t) && byId[t.person]) notes.push([k, `${byId[t.person].name} is off${when} (${t.label}${hours(t, byId[t.person])}), from Rippling`]);
+    for (const [k, t] of A) if (!B.has(k) && on(t) && byId[t.person]) notes.push([k, `${byId[t.person].name}’s time off${when} (${t.label}) was removed in Rippling`]);
+    for (const [k, text] of notes) {
+      if (w.open) queue('off:' + k + ':' + d, text); else held.push(['off:' + k + ':' + d, d, text]);
+    }
+  }
+  if (held.length) await hold(st, held);
 }
 function offOn(p, d) { // minutes off for person p on day d: [{s, e, label}]
   const out = [];
