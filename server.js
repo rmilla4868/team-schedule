@@ -195,6 +195,7 @@ app.get('/api/state', need(), wrap(async (req, res) => {
       logins: users.filter(u => u.role === 'member').map(u => u.email),
       managers: users.filter(u => u.role === 'manager').map(u => u.email),
       feishuReady: !!process.env.FEISHU_WEBHOOK, feishu,
+      timeoff: timeoff.entries, timeoffInfo: timeoffInfo(),
     });
   }
   const me = people.find(p => norm(p.email) === req.user.email);
@@ -202,6 +203,7 @@ app.get('/api/state', need(), wrap(async (req, res) => {
     role: 'member',
     people: me ? [me] : [],
     items: me ? items.filter(i => i.person === me.id) : [],
+    timeoff: me ? timeoff.entries.filter(t => t.person === me.id) : [],
     settings: { open: settings?.open, close: settings?.close },
   });
 }));
@@ -214,7 +216,7 @@ app.put('/api/people/:id', need('manager'), wrap(async (req, res) => {
   if (!okId(req.params.id)) return res.status(400).json({ error: 'Bad id' });
   const b = req.body;
   if (!okT(b.start) || !okT(b.end) || !Array.isArray(b.blocks)) return res.status(400).json({ error: 'Bad schedule' });
-  const p = { ...clean(b, ['name', 'team', 'email', 'order', 'start', 'end']), id: req.params.id, email: norm(b.email),
+  const p = { ...clean(b, ['name', 'team', 'email', 'order', 'start', 'end', 'rippling']), id: req.params.id, email: norm(b.email),
     blocks: b.blocks.filter(x => okT(x.start) && okT(x.end)).map(x => clean(x, ['type', 'start', 'end', 'label'])) };
   const old = await store.get('people', p.id);
   // if a person's email changes, move their login with it
@@ -223,6 +225,7 @@ app.put('/api/people/:id', need('manager'), wrap(async (req, res) => {
     if (u && u.role === 'member') { await store.del('users', u.email); if (p.email && !(await store.get('users', p.email))) await store.put('users', p.email, { ...u, email: p.email, ver: (u.ver || 1) + 1 }); }
   }
   await store.put('people', p.id, p);
+  rematchTimeoff().catch(() => {});
   if (await notePerson(old, p).catch(() => false)) res.setHeader('X-Held', '1');
   res.json(p);
 }));
@@ -296,6 +299,101 @@ app.delete('/api/managers/:email', need('manager'), wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
+/* ---------------- Rippling time off (iCal feed) ---------------- */
+// Reads RIPPLING_ICS_URL every 30 minutes and matches each entry to a person by name
+// (their schedule name, or the "Name in Rippling" set on their card).
+let timeoff = { entries: [], fetchedAt: 0, error: '', found: 0 };
+function icsUnfold(txt) { return txt.replace(/\r?\n[ \t]/g, '').split(/\r?\n/); }
+function icsText(v) { return v.replace(/\\n/gi, ' ').replace(/\\([,;\\])/g, '$1').trim(); }
+function icsWhen(key, val) { // -> { date: 'YYYY-MM-DD', hm: 'HH:MM' | null }
+  if (/VALUE=DATE(?!-)/.test(key) || /^\d{8}$/.test(val)) return { date: `${val.slice(0, 4)}-${val.slice(4, 6)}-${val.slice(6, 8)}`, hm: null };
+  const mm = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(Z?)$/.exec(val);
+  if (!mm) return null;
+  if (mm[7] === 'Z') { // UTC: convert to the schedule's time zone
+    const dt = new Date(Date.UTC(+mm[1], +mm[2] - 1, +mm[3], +mm[4], +mm[5]));
+    const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(dt).map(x => [x.type, x.value]));
+    return { date: `${p.year}-${p.month}-${p.day}`, hm: `${p.hour}:${p.minute}` };
+  }
+  return { date: `${mm[1]}-${mm[2]}-${mm[3]}`, hm: `${mm[4]}:${mm[5]}` }; // local or TZID time: treated as schedule time
+}
+function parseIcs(txt) {
+  const out = []; let ev = null;
+  for (const line of icsUnfold(txt)) {
+    if (line === 'BEGIN:VEVENT') { ev = {}; continue; }
+    if (line === 'END:VEVENT') { if (ev && ev.start && ev.summary && ev.status !== 'CANCELLED') out.push(ev); ev = null; continue; }
+    if (!ev) continue;
+    const i = line.indexOf(':'); if (i < 0) continue;
+    const key = line.slice(0, i).toUpperCase(), val = line.slice(i + 1).trim(), name = key.split(';')[0];
+    if (name === 'SUMMARY') ev.summary = icsText(val);
+    else if (name === 'DTSTART') ev.start = icsWhen(key, val);
+    else if (name === 'DTEND') ev.end = icsWhen(key, val);
+    else if (name === 'STATUS') ev.status = val.toUpperCase();
+  }
+  return out;
+}
+const addDay = (d, n) => new Date(Date.parse(d + 'T12:00:00Z') + n * 864e5).toISOString().slice(0, 10);
+const wordRe = s => new RegExp('(^|[^\\p{L}])' + s.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+') + '($|[^\\p{L}])', 'iu');
+function matchTimeoff(events, people) {
+  const names = people.map(p => ({ p, res: [p.name, ...String(p.rippling || '').split(',')].map(s => s.trim()).filter(s => s.length > 1).map(s => [s, wordRe(s)]) }));
+  const today = localNow().day, lo = addDay(today, -35), hi = addDay(today, 180), entries = [];
+  for (const ev of events) {
+    const from = ev.start.date;
+    let to = ev.end ? ev.end.date : from;
+    if (ev.end && !ev.end.hm && to > from) to = addDay(to, -1); // all-day DTEND is exclusive
+    if (ev.end && ev.end.hm && ev.end.hm === '00:00' && to > from) to = addDay(to, -1);
+    if (to < lo || from > hi) continue;
+    // prefer the longest matching name, so "Helen Wu" beats "Helen"
+    let best = null;
+    for (const { p, res } of names) for (const [s, re] of res) if (re.test(ev.summary) && (!best || s.length > best.s.length)) best = { p, s };
+    if (!best) continue;
+    // "Haven Lee - PTO", "PTO: Haven Lee", "Haven Lee (Vacation)" -> the part without the person's name
+    const parts = ev.summary.split(/\s[-–—:|]\s|\s*[()]\s*|:\s/).map(x => x.trim()).filter(Boolean);
+    const rest = parts.filter(x => !wordRe(best.s).test(x));
+    const label = rest.length && rest.length < parts.length ? rest.join(' · ') : 'Time off';
+    const timed = !!ev.start.hm && !(ev.end && ev.end.hm === '00:00' && ev.start.hm === '00:00');
+    entries.push({ person: best.p.id, from, to, start: timed ? ev.start.hm : null, end: timed && ev.end ? ev.end.hm : null, label: label.slice(0, 40) });
+  }
+  return entries;
+}
+async function refreshTimeoff() {
+  const url = (process.env.RIPPLING_ICS_URL || '').trim().replace(/^webcal:\/\//i, 'https://');
+  if (!url) return;
+  try {
+    const r = await fetch(url, { signal: AbortSignal.timeout(20000), headers: { 'User-Agent': 'team-schedule' } });
+    if (!r.ok) throw new Error('Rippling answered ' + r.status);
+    const txt = await r.text();
+    if (!txt.includes('BEGIN:VCALENDAR')) throw new Error('That link didn’t return a calendar feed');
+    const events = parseIcs(txt), people = await store.all('people');
+    timeoff = { entries: matchTimeoff(events, people), fetchedAt: Date.now(), error: '', found: events.length };
+    await store.put('timeoff', 'cache', { events, fetchedAt: timeoff.fetchedAt });
+    console.log(`Rippling: ${events.length} entries, ${timeoff.entries.length} for your team`);
+  } catch (e) {
+    timeoff = { ...timeoff, error: e.message };
+    console.error('Rippling feed failed:', e.message);
+  }
+}
+async function rematchTimeoff() { // after people change, re-match from the saved feed without refetching
+  const c = await store.get('timeoff', 'cache');
+  if (c && c.events) timeoff = { ...timeoff, entries: matchTimeoff(c.events, await store.all('people')), fetchedAt: timeoff.fetchedAt || c.fetchedAt, found: c.events.length };
+}
+function offOn(p, d) { // minutes off for person p on day d: [{s, e, label}]
+  const out = [];
+  for (const t of timeoff.entries) {
+    if (t.person !== p.id || d < t.from || d > t.to) continue;
+    const s = t.start && d === t.from ? Math.max(m(t.start), m(p.start)) : m(p.start);
+    const e = t.end && d === t.to ? Math.min(m(t.end), m(p.end)) : m(p.end);
+    if (e > s) out.push({ s, e, label: t.label });
+  }
+  return out;
+}
+app.post('/api/timeoff/refresh', need('manager'), wrap(async (req, res) => {
+  if (!process.env.RIPPLING_ICS_URL) return res.status(400).json({ error: 'RIPPLING_ICS_URL is not set in Railway.' });
+  await refreshTimeoff();
+  if (timeoff.error) return res.status(400).json({ error: timeoff.error });
+  res.json({ ok: true });
+}));
+const timeoffInfo = () => ({ ready: !!process.env.RIPPLING_ICS_URL, fetchedAt: timeoff.fetchedAt, error: timeoff.error, found: timeoff.found });
+
 /* ---------------- repeating items ---------------- */
 function normRep(r) { return r === true ? 'daily' : (['daily', 'weekly', 'biweekly'].includes(r) ? r : ''); }
 function occurs(i, d) {
@@ -311,18 +409,19 @@ function occurs(i, d) {
 const m = t => +t.slice(0, 2) * 60 + +t.slice(3);
 const fmt = x => { let h = Math.floor(x / 60), mm = x % 60; const ap = h >= 12 ? 'PM' : 'AM'; h = h % 12 || 12; return h + ':' + String(mm).padStart(2, '0') + ' ' + ap; };
 const LABEL = { email: 'Email', phones: 'Phones', break: 'Break', lunch: 'Lunch', other: 'Other' };
-const ICON = { email: '🟨', phones: '🟦', break: '🟥', lunch: '🟫', task: '🟪', other: '⬜' };
-function stat(p, t, items) {
+const ICON = { email: '🟨', phones: '🟦', break: '🟥', lunch: '🟫', task: '🟪', off: '⬛', other: '⬜' };
+function stat(p, t, items, off = []) {
   if (t < m(p.start) || t >= m(p.end)) return null;
+  for (const o of off) if (t >= o.s && t < o.e) return { type: 'off', label: o.label || 'Time off' };
   for (const b of p.blocks || []) if (b.type === 'lunch' && t >= m(b.start) && t < m(b.end)) return { type: 'lunch', label: b.label || 'Lunch' };
   for (const i of items) if (i.person === p.id && t >= m(i.start) && t < m(i.end)) return { type: 'task', label: i.title };
   for (const b of p.blocks || []) if (t >= m(b.start) && t < m(b.end)) return { type: b.type, label: b.label || LABEL[b.type] || b.type };
   return { type: 'phones', label: 'Phones' };
 }
-function segs(p, items) {
+function segs(p, items, off = []) {
   const out = [];
   for (let t = m(p.start); t < m(p.end); t += 15) {
-    const s = stat(p, t, items), l = out[out.length - 1];
+    const s = stat(p, t, items, off), l = out[out.length - 1];
     if (l && l.type === s.type && l.label === s.label && l.e === t) l.e = t + 15; else out.push({ ...s, s: t, e: t + 15 });
   }
   return out;
@@ -344,17 +443,23 @@ async function buildCard(day, changes) {
   const title = 'Schedule for ' + d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' });
   const els = [];
   if (changes && changes.length) els.push({ tag: 'div', text: { tag: 'lark_md', content: '**What changed**\n' + changes.map(c => '• ' + esc(c)).join('\n') } }, { tag: 'hr' });
-  els.push({ tag: 'div', text: { tag: 'lark_md', content: '🟨 Email  🟦 Phones  🟥 Break  🟫 Lunch  🟪 Added\nEach square is 30 minutes.' } });
+  const offs = people.map(p => [p, offOn(p, day)]).filter(([, o]) => o.length);
+  const offLine = offs.length ? '\n**Off:** ' + offs.map(([p, o]) => {
+    const full = o.length === 1 && o[0].s <= m(p.start) && o[0].e >= m(p.end);
+    return esc(p.name) + ' (' + esc(o[0].label) + (full ? '' : ', ' + o.map(x => fmt(x.s) + '–' + fmt(x.e)).join(', ')) + ')';
+  }).join(' · ') : '';
+  els.push({ tag: 'div', text: { tag: 'lark_md', content: '🟨 Email  🟦 Phones  🟥 Break  🟫 Lunch  🟪 Added  ⬛ Off\nEach square is 30 minutes.' + offLine } });
   for (const g of groups.filter(g => g.people.length)) {
     els.push({ tag: 'hr' });
     els.push({ tag: 'div', text: { tag: 'lark_md', content: `**${esc(g.name)}**` } });
     for (const p of g.people) {
       let bar = '';
+      const off = offOn(p, day);
       for (let t = m(p.start); t < m(p.end); t += 30) {
-        const a = stat(p, t, items), b = t + 15 < m(p.end) ? stat(p, t + 15, items) : a;
+        const a = stat(p, t, items, off), b = t + 15 < m(p.end) ? stat(p, t + 15, items, off) : a;
         bar += ICON[(a.type !== 'phones' ? a : b).type] || ICON.other;
       }
-      const list = segs(p, items).filter(s => s.type !== 'phones').map(s => s.type === 'task'
+      const list = segs(p, items, off).filter(s => s.type !== 'phones').map(s => s.type === 'task'
         ? `<font color='red'>**${fmt(s.s)} ${esc(s.label)}**</font>`
         : `${fmt(s.s)} ${esc(s.label)}`).join(' · ');
       els.push({ tag: 'div', text: { tag: 'lark_md', content: `**${esc(p.name)}**  ${fmt(m(p.start))}–${fmt(m(p.end))}\n${bar}\n${list || 'Phones all day'}` } });
@@ -545,6 +650,10 @@ async function start() {
   }
   await seed();
   app.listen(PORT, '0.0.0.0', () => console.log('Team schedule running on port ' + PORT + ' (' + TZ + ')'));
-  setInterval(tick, 60e3); tick();
+  setInterval(tick, 60e3);
+  await rematchTimeoff().catch(() => {});
+  await refreshTimeoff();
+  setInterval(refreshTimeoff, 30 * 60e3);
+  tick();
 }
 start().catch(e => { console.error('Could not start:', e.message); process.exit(1); });

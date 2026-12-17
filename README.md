@@ -21,6 +21,7 @@ A phone-coverage schedule for the English and Mandarin teams.
    | `SCHEDULE_TZ` | `America/Chicago` |
    | `FEISHU_WEBHOOK` | The custom bot's webhook URL (see below) |
    | `FEISHU_SECRET` | Only if you turned on "signature verification" for the bot |
+   | `RIPPLING_ICS_URL` | Optional. Rippling's time-off calendar feed (see below) |
    | `APP_URL` | Your site's address from step 4. It adds an "Open the schedule" button to the Feishu post. |
 
 4. **Get a web address.** In the app service, go to **Settings**, then **Networking**, then **Generate Domain**. That's your site, for example `team-schedule-production.up.railway.app`. Put it in `APP_URL`.
@@ -33,6 +34,18 @@ In the Feishu group: **Settings → Bots → Add Bot → Custom Bot**. Copy the 
 In the app, open **Managers and Feishu**:
 - Choose the posting time and whether to post on weekdays only.
 - Use **Post this day's schedule now** to test it.
+
+### Time off from Rippling
+
+In Rippling, open **Time Off** and look for the option to subscribe to the team's time-off calendar. Copy that link, change `webcal://` at the start to `https://`, and add it in Railway as `RIPPLING_ICS_URL`.
+
+The app checks the feed every 30 minutes and matches each entry to a person by name. If someone's name in Rippling is different from the schedule (for example, an English name versus their legal name), fill in **Name in Rippling** on their card under **Team, shifts and breaks**. You can list more than one name, separated by commas.
+
+People who are off:
+- show as **Off** in the day, week and month views
+- don't count toward phone coverage
+- are never picked for automatic adds and can't be added by hand
+- are listed at the top of the Feishu post
 
 ### Giving people logins
 

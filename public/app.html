@@ -7,7 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@700&family=Red+Hat+Text:wght@400;500;700&display=swap" rel="stylesheet">
 <style>
-:root{color-scheme:light dark;--bg:light-dark(#eef1f7,#070f26);--panel:light-dark(#fff,#0f1a3a);--ink:light-dark(#0b1f4b,#e8ecf7);--mute:light-dark(#55607a,#9aa6c4);--line:light-dark(#dde2ee,#22305a);--band:#0b1f4b;--acc:#e0115f;--email:#f2a900;--phones:#3a6fd8;--break:#e5484d;--lunch:#a8222b;--task:#e0115f;--other:#7a8599}
+:root{color-scheme:light dark;--bg:light-dark(#eef1f7,#070f26);--panel:light-dark(#fff,#0f1a3a);--ink:light-dark(#0b1f4b,#e8ecf7);--mute:light-dark(#55607a,#9aa6c4);--line:light-dark(#dde2ee,#22305a);--band:#0b1f4b;--acc:#e0115f;--email:#f2a900;--phones:#3a6fd8;--break:#e5484d;--lunch:#a8222b;--task:#e0115f;--other:#7a8599;--off:#5b6273}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Red Hat Text",system-ui,sans-serif;overflow-x:clip}
@@ -57,6 +57,8 @@ header p{margin:6px 0 0;color:#b9c4e4;font-size:15px}
 .track{position:relative;height:34px}
 .track .g{position:absolute;top:-6px;bottom:-6px;border-left:1px dashed var(--line)}
 .seg{position:absolute;top:0;bottom:0;border-radius:5px;color:#fff;font-size:13px;font-weight:700;display:flex;align-items:center;justify-content:center;overflow:hidden;white-space:nowrap;border:1px solid var(--panel)}
+.seg.off,.mb i.off{background:repeating-linear-gradient(135deg,#5b6273 0 7px,#454b59 7px 14px)}
+.chip.off{background:light-dark(#e6e8ee,#2a3046);color:light-dark(#3a4256,#c9cfdf)}
 .seg.email{background:var(--email);color:#2a1d00}.seg.phones{background:var(--phones)}.seg.break{background:var(--break)}.seg.lunch{background:var(--lunch)}.seg.task{background:var(--task);box-shadow:inset 0 0 0 2px #fff6}.seg.other{background:var(--other)}
 .cov{border-top:2px solid var(--ink);padding:6px 0 4px;margin-top:2px}
 .tm{font-family:"Red Hat Display",system-ui,sans-serif;font-size:20px;padding:16px 0 6px;position:sticky;left:0;width:max-content}
@@ -152,7 +154,7 @@ label{display:grid;gap:4px;font-size:13px;font-weight:700;color:var(--mute)}
       <label class="auto">Done by<input type="time" id="to" step="900" value="15:30"></label>
       <label class="man" hidden>Start at<input type="time" id="at" step="900" value="10:00"></label>
     </div>
-    <div id="prev" class="prev man" hidden></div>
+    <div id="mprev" class="prev man" hidden></div>
     <div class="f" style="margin-top:10px"><label>Repeats<select id="rep"><option value="">Doesn’t repeat</option><option value="daily">Every day</option><option value="weekly">Every week</option><option value="biweekly">Every 2 weeks</option></select></label></div>
     <div class="acts"><button class="pri" id="go">Add automatically</button><button id="find" class="auto">Show other times</button></div>
     <p id="addMsg" style="margin:10px 0 0"></p>
@@ -221,6 +223,10 @@ details.card summary{font-family:"Red Hat Display",system-ui,sans-serif;font-siz
   </div>
   <div class="acts"><button class="mini" id="addM">Add manager</button></div>
   <p id="mMsg" class="empty" style="margin:6px 0 0"></p>
+  <b style="font-size:18px;display:block;margin-top:22px">Time off from Rippling</b>
+  <p class="empty" style="margin:2px 0 8px" id="toStat"></p>
+  <div id="toList"></div>
+  <div class="acts"><button class="mini" id="toRefresh">Check Rippling now</button></div>
   <b style="font-size:18px;display:block;margin-top:22px">Daily Feishu post</b>
   <p class="empty" style="margin:2px 0 8px" id="fsReady"></p>
   <label class="chk"><input type="checkbox" id="fsOn"> Post the schedule every morning</label>
@@ -269,17 +275,29 @@ function occurs(i,d){
   const n=Math.round((parseDay(d)-parseDay(i.date))/864e5);return n%(r==='weekly'?7:14)===0;
 }
 const dayItems=(d=day)=>S.items.filter(i=>occurs(i,d));
-function stat(p,m,items){
+function offOn(p,d=day){
+  const out=[];
+  for(const t of S.timeoff||[]){
+    if(t.person!==p.id||d<t.from||d>t.to)continue;
+    const s=t.start&&d===t.from?Math.max(toM(t.start),toM(p.start)):toM(p.start),e=t.end&&d===t.to?Math.min(toM(t.end),toM(p.end)):toM(p.end);
+    if(e>s)out.push({s,e,label:t.label||'Time off'});
+  }
+  return out;
+}
+const offCache=new Map();
+const offFor=(p,d)=>{const k=p.id+'|'+d;if(!offCache.has(k))offCache.set(k,offOn(p,d));return offCache.get(k)};
+function stat(p,m,items,d=day){
   if(m<toM(p.start)||m>=toM(p.end))return null;
+  for(const o of offFor(p,d))if(m>=o.s&&m<o.e)return{type:'off',label:o.label};
   for(const b of p.blocks||[])if(b.type==='lunch'&&m>=toM(b.start)&&m<toM(b.end))return{type:'lunch',label:b.label||'Lunch'};
   for(const it of items)if(it.person===p.id&&m>=toM(it.start)&&m<toM(it.end))return{type:'task',label:it.title};
   for(const b of p.blocks||[])if(m>=toM(b.start)&&m<toM(b.end))return{type:b.type,label:b.label||LABEL[b.type]};
   return{type:'phones',label:'Phones'};
 }
-function segs(p,items){
+function segs(p,items,d=day){
   const out=[];
   for(let m=toM(p.start);m<toM(p.end);m+=15){
-    const s=stat(p,m,items),l=out[out.length-1];
+    const s=stat(p,m,items,d),l=out[out.length-1];
     if(l&&l.type===s.type&&l.label===s.label&&l.e===m)l.e=m+15;else out.push({...s,s:m,e:m+15});
   }
   return out;
@@ -326,7 +344,7 @@ function renderTL(){
   $('#sub').textContent=`${dstr} · ${summ.join(' · ')}`;
 }
 function renderLegend(){
-  $('#legend').innerHTML=['email','phones','break','lunch','task'].map(t=>`<span><i style="background:var(--${t})"></i>${t==='task'?'Added item':LABEL[t]}</span>`).join('')+`<span><i style="background:var(--acc)"></i>Coverage under target</span>`;
+  $('#legend').innerHTML=['email','phones','break','lunch','task','off'].map(t=>`<span><i style="background:var(--${t})"></i>${t==='task'?'Added item':t==='off'?'Off (Rippling)':LABEL[t]}</span>`).join('')+`<span><i style="background:var(--acc)"></i>Coverage under target</span>`;
 }
 function renderWho(){
   const v=$('#who').value;
@@ -356,7 +374,7 @@ function renderTeam(){
   const nt=$('#npTeam').value;$('#npTeam').innerHTML=tOpts(nt||teams()[0]?.id||'');
   if(!$('#teamsEd').contains(document.activeElement))$('#teamsEd').innerHTML='<b style="font-size:18px;display:block;margin-top:10px">Teams</b>'+teams().map(t=>`<div class="bl" style="grid-template-columns:minmax(0,2fr) minmax(0,1fr) auto"><input data-tn="${esc(t.id)}" value="${esc(t.name)}" aria-label="Team name"><input type="number" min="0" max="50" data-tt="${esc(t.id)}" value="${esc(t.target)}" aria-label="Target on phones for ${esc(t.name)}" title="Target on phones"><button class="mini" data-trm="${esc(t.id)}">Remove</button></div>`).join('')+'<p class="empty" style="margin:4px 0 0;font-size:13px">Name · minimum on phones for that team</p><div class="acts"><button class="mini" id="addT">+ Add team</button></div>';
   $('#team').innerHTML=people().map(p=>`<div class="pc" data-id="${esc(p.id)}">
-    <div class="top"><label>Name<input data-k="name" value="${esc(p.name)}"></label><label>Team<select data-k="team">${tOpts(p.team)}</select></label><label>Work email<input type="email" data-k="email" value="${esc(p.email||'')}" placeholder="name@company.com"></label><label>Shift start<input type="time" step="900" data-k="start" value="${esc(p.start)}"></label><label>Shift end<input type="time" step="900" data-k="end" value="${esc(p.end)}"></label><button class="mini" data-rmp="${esc(p.id)}">Remove person</button></div>
+    <div class="top"><label>Name<input data-k="name" value="${esc(p.name)}"></label><label>Team<select data-k="team">${tOpts(p.team)}</select></label><label>Name in Rippling<input data-k="rippling" value="${esc(p.rippling||'')}" placeholder="Only if different"></label><label>Work email<input type="email" data-k="email" value="${esc(p.email||'')}" placeholder="name@company.com"></label><label>Shift start<input type="time" step="900" data-k="start" value="${esc(p.start)}"></label><label>Shift end<input type="time" step="900" data-k="end" value="${esc(p.end)}"></label><button class="mini" data-rmp="${esc(p.id)}">Remove person</button></div>
     ${(p.blocks||[]).map((b,i)=>`<div class="bl" data-i="${i}"><select data-b="type" aria-label="Type">${TYPES.map(t=>`<option value="${t}"${t===b.type?' selected':''}>${LABEL[t]}</option>`).join('')}</select><input type="time" step="900" data-b="start" value="${esc(b.start)}" aria-label="Start"><input type="time" step="900" data-b="end" value="${esc(b.end)}" aria-label="End"><button class="mini" data-rmb="${i}" aria-label="Remove block">✕</button></div>`).join('')}
     <div class="acts"><button class="mini" data-addb="${esc(p.id)}">+ Break, lunch or other block</button></div>
     ${S.people.length>1?`<div class="acts" style="align-items:center"><select data-cfrom="${esc(p.id)}" aria-label="Copy schedule from" style="min-height:36px"><option value="">Copy schedule from…</option>${people().filter(o=>o.id!==p.id).map(o=>`<option value="${esc(o.id)}">${esc(o.name)}</option>`).join('')}</select><button class="mini" data-clone="${esc(p.id)}">Copy</button></div>`:''}
@@ -380,14 +398,14 @@ function applyVis(){
 }
 const wkStart=d=>{const x=parseDay(d);x.setDate(x.getDate()-(x.getDay()+6)%7);return x};
 const plus=(x,n)=>{const y=new Date(x);y.setDate(y.getDate()+n);return y};
-function miniBar(p,items){return`<div class="mb">${segs(p,items).map(s=>`<i class="${esc(s.type)}" style="left:${pct(s.s)};width:${pct(R0+s.e-s.s)}" title="${esc(s.label)} · ${fmt(s.s)}–${fmt(s.e)}"></i>`).join('')}</div>`}
+function miniBar(p,items,d){return`<div class="mb">${segs(p,items,d).map(s=>`<i class="${esc(s.type)}" style="left:${pct(s.s)};width:${pct(R0+s.e-s.s)}" title="${esc(s.label)} · ${fmt(s.s)}–${fmt(s.e)}"></i>`).join('')}</div>`}
 function renderWeek(){
   range();
   const m0=wkStart(day),ds=[0,1,2,3,4].map(i=>ymd(plus(m0,i))),today=ymd(new Date());
   const head=`<div class="wg"><div></div>${ds.map(d=>`<button class="dh${d===today?' td':''}${d===day?' sel':''}" data-goto="${d}">${parseDay(d).toLocaleDateString(undefined,{weekday:'short'})} <b>${parseDay(d).getDate()}</b></button>`).join('')}</div>`;
   const gs=role==='member'?[{name:'',people:people()}]:groups();
   const its=Object.fromEntries(ds.map(d=>[d,dayItems(d)]));
-  $('#mv').innerHTML=`<div class="scroll"><div class="wk">${head}${gs.map(g=>`${g.name?`<div class="tm">${esc(g.name)}</div>`:''}${g.people.map(p=>`<div class="wg wr"><div class="nm">${esc(p.name)}</div>${ds.map(d=>`<div class="wc">${miniBar(p,its[d])}${its[d].filter(i=>i.person===p.id).sort((a,b)=>toM(a.start)-toM(b.start)).map(i=>`<span class="chip" title="${esc(i.title)}">${fmt(toM(i.start))} ${esc(i.title)}</span>`).join('')}</div>`).join('')}</div>`).join('')}`).join('')||'<p class="empty">No schedule yet.</p>'}</div></div><p class="empty" style="margin:10px 0 0">Tap a day to open it.</p>`;
+  $('#mv').innerHTML=`<div class="scroll"><div class="wk">${head}${gs.map(g=>`${g.name?`<div class="tm">${esc(g.name)}</div>`:''}${g.people.map(p=>`<div class="wg wr"><div class="nm">${esc(p.name)}</div>${ds.map(d=>`<div class="wc">${miniBar(p,its[d],d)}${offFor(p,d).length?`<span class="chip off">Off · ${esc(offFor(p,d)[0].label)}</span>`:''}${its[d].filter(i=>i.person===p.id).sort((a,b)=>toM(a.start)-toM(b.start)).map(i=>`<span class="chip" title="${esc(i.title)}">${fmt(toM(i.start))} ${esc(i.title)}</span>`).join('')}</div>`).join('')}</div>`).join('')}`).join('')||'<p class="empty">No schedule yet.</p>'}</div></div><p class="empty" style="margin:10px 0 0">Tap a day to open it.</p>`;
   $('#sub').textContent='Week of '+parseDay(ds[0]).toLocaleDateString(undefined,{month:'long',day:'numeric'})+' – '+parseDay(ds[4]).toLocaleDateString(undefined,{month:'long',day:'numeric'});
 }
 function renderMonth(){
@@ -396,9 +414,10 @@ function renderMonth(){
   let cells='';
   for(let i=0;i<weeks*7;i++){
     const x=plus(start,i),d=ymd(x),out=x.getMonth()!==d0.getMonth(),we=i%7>4;
-    const its=we?[]:dayItems(d).filter(it=>S.people.some(p=>p.id===it.person)).sort((a,b)=>toM(a.start)-toM(b.start));
+    const offs=we?[]:people().filter(p=>offFor(p,d).length).map(p=>({off:true,p,label:offFor(p,d)[0].label}));
+    const its=we?[]:[...offs,...dayItems(d).filter(it=>S.people.some(p=>p.id===it.person)).sort((a,b)=>toM(a.start)-toM(b.start))];
     const max=4,more=its.length-max;
-    cells+=`<button class="mc${out?' out':''}${we?' we':''}${d===today?' td':''}" data-goto="${d}" aria-label="${x.toLocaleDateString(undefined,{weekday:'long',month:'long',day:'numeric'})}${its.length?', '+its.length+' items':''}"><span class="dn">${x.getDate()}</span>${its.length?`<span class="cnt">${its.length}</span>`:''}${its.slice(0,max).map(it=>`<span class="chip" title="${esc(byId[it.person]+' · '+it.title)}">${fmt(toM(it.start)).replace(/ [AP]M/,'')} ${role==='member'?'':esc(byId[it.person])+' · '}${esc(it.title)}</span>`).join('')}${more>0?`<span class="chip">+${more} more</span>`:''}</button>`;
+    cells+=`<button class="mc${out?' out':''}${we?' we':''}${d===today?' td':''}" data-goto="${d}" aria-label="${x.toLocaleDateString(undefined,{weekday:'long',month:'long',day:'numeric'})}${its.length?', '+its.length+' items':''}"><span class="dn">${x.getDate()}</span>${its.length?`<span class="cnt">${its.length}</span>`:''}${its.slice(0,max).map(it=>it.off?`<span class="chip off">${role==='member'?'Off':esc(it.p.name)+' off'} · ${esc(it.label)}</span>`:`<span class="chip" title="${esc(byId[it.person]+' · '+it.title)}">${fmt(toM(it.start)).replace(/ [AP]M/,'')} ${role==='member'?'':esc(byId[it.person])+' · '}${esc(it.title)}</span>`).join('')}${more>0?`<span class="chip">+${more} more</span>`:''}</button>`;
   }
   $('#mv').innerHTML=`<div class="mg">${['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(w=>`<div class="mh">${w}</div>`).join('')}${cells}</div><p class="empty" style="margin:10px 0 0">Shows added items like 1x1s and trainings. Tap a day to open it.</p>`;
   $('#sub').textContent=d0.toLocaleDateString(undefined,{month:'long',year:'numeric'});
@@ -417,8 +436,15 @@ function renderHeld(){
   $('#held').hidden=!show;$('#heldMsg').textContent='';if(!show)return;
   $('#heldList').innerHTML=ents.map(e=>`<li>${esc(e.text)}</li>`).join('');
 }
+function renderTimeoff(){
+  const i=S.toInfo||{},byId=Object.fromEntries(S.people.map(p=>[p.id,p.name])),today=ymd(new Date());
+  $('#toStat').textContent=!i.ready?'Not connected yet: add RIPPLING_ICS_URL in Railway’s Variables.':i.error?'Couldn’t read the feed: '+i.error:i.fetchedAt?`Checked ${new Date(i.fetchedAt).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})}. ${i.found} entries in the feed, ${(S.timeoff||[]).length} for your team. Checks every 30 minutes.`:'Waiting for the first check…';
+  const up=(S.timeoff||[]).filter(t=>t.to>=today).sort((a,b)=>a.from<b.from?-1:1).slice(0,12);
+  const dd=d=>parseDay(d).toLocaleDateString(undefined,{month:'short',day:'numeric'});
+  $('#toList').innerHTML=up.length?up.map(t=>`<div class="it"><span><b>${esc(byId[t.person]||'?')}</b> · ${dd(t.from)}${t.to!==t.from?'–'+dd(t.to):''}${t.start?' · '+fmt(toM(t.start))+(t.end?'–'+fmt(toM(t.end)):''):''}</span><small>${esc(t.label)}</small></div>`).join(''):(i.ready&&i.fetchedAt?'<p class="empty" style="margin:0">No upcoming time off for your team. If someone should show here, set their “Name in Rippling” under Team, shifts and breaks.</p>':'');
+}
 function renderAdmin(){
-  renderHeld();
+  renderHeld();renderTimeoff();
   $('#mgrs').innerHTML=S.managers.map(e=>`<div class="it"><span>${esc(e)}${e===S.me?' (you)':''}</span>${e===S.me?'':`<button class="mini" data-rmm="${esc(e)}">Remove</button>`}</div>`).join('');
   if($('#adminBox').contains(document.activeElement))return;
   const f=S.feishu||{};
@@ -463,6 +489,7 @@ async function putSettings(){
 async function load(){
   const j=await api('GET','/api/state');
   S.people=j.people||[];S.items=j.items||[];S.settings={...S.settings,...(j.settings||{})};
+  S.timeoff=j.timeoff||[];S.toInfo=j.timeoffInfo||{};offCache.clear();
   S.logins=j.logins||[];S.managers=j.managers||[];S.feishu=j.feishu||{};S.feishuReady=!!j.feishuReady;
   if(role!==j.role)setRole(j.role);
   if(j.role==='member'){
@@ -522,6 +549,8 @@ function check(){
   if(!p)return{ok:false,err:'Pick one person in “Who” to add at a set time.'};
   if(!$('#at').value)return{ok:false,err:'Pick a start time.'};
   if(s<toM(p.start)||e>toM(p.end))return{ok:false,err:`That’s outside ${p.name}’s shift (${fmt(toM(p.start))}–${fmt(toM(p.end))}).`};
+  const O=offFor(p,day).find(o=>s<o.e&&o.s<e);
+  if(O)return{ok:false,err:`${p.name} is off then (${O.label}, from Rippling). Pick someone else or another day.`};
   const L=(p.blocks||[]).find(b=>b.type==='lunch'&&s<toM(b.end)&&toM(b.start)<e);
   if(L)return{ok:false,err:`That overlaps ${p.name}’s lunch (${fmt(toM(L.start))}–${fmt(toM(L.end))}). Lunches can’t be moved, so pick a time that ends by ${fmt(toM(L.start))} or starts at ${fmt(toM(L.end))} or later.`};
   const items=dayItems(),g=groupOf(p)||{name:'Team',target:0,people:[p]},cov=covArr(items,g.people),warn=[];let min=99;
@@ -533,7 +562,7 @@ function check(){
 }
 function preview(){
   if(addMode!=='man')return;
-  const c=check(),el=$('#prev');
+  const c=check(),el=$('#mprev');
   el.classList.toggle('bad',!c.ok||c.warn.length>0);
   if(!c.ok){el.textContent=c.err;$('#go').disabled=true;return}
   $('#go').disabled=false;
@@ -609,6 +638,7 @@ document.addEventListener('click',async e=>{
   else if(b.id==='addM'){try{await api('POST','/api/managers',{email:$('#mEmail').value,password:$('#mPw').value});$('#mMsg').textContent='Added '+$('#mEmail').value+'.';$('#mEmail').value='';$('#mPw').value='';await load()}catch(e){$('#mMsg').textContent=e.message}}
   else if(b.dataset.rmm){if(!b.dataset.sure){b.dataset.sure='1';b.textContent='Tap again to remove';return}try{await api('DELETE','/api/managers/'+encodeURIComponent(b.dataset.rmm));await load()}catch(e){$('#mMsg').textContent=e.message}}
   else if(b.id==='heldSend'||b.id==='heldSkip'){const send=b.id==='heldSend';b.disabled=true;try{const r=await api('POST','/api/feishu/held',{send});await load();note(r.sent?'Posted the update to Feishu.':'Held. It will be in the next morning post.');setTimeout(()=>note(''),6000)}catch(e){$('#heldMsg').textContent=e.message}b.disabled=false}
+  else if(b.id==='toRefresh'){b.disabled=true;try{await api('POST','/api/timeoff/refresh',{});await load()}catch(e){$('#toStat').textContent=e.message}b.disabled=false}
   else if(b.id==='fsTest'){b.disabled=true;$('#fsMsg').textContent='Posting…';try{await api('POST','/api/feishu/test',{day});$('#fsMsg').textContent='Posted the schedule for '+parseDay(day).toLocaleDateString(undefined,{weekday:'long',month:'short',day:'numeric'})+' to Feishu.'}catch(e){$('#fsMsg').textContent=e.message}b.disabled=false}
   else if(b.id==='pwGo'){try{await api('POST','/api/password',{current:$('#pwCur').value,next:$('#pwNew').value});$('#pwCur').value='';$('#pwNew').value='';$('#pwMsg').textContent='Password changed.'}catch(e){$('#pwMsg').textContent=e.message}}
   else if(b.id==='logout'){try{await api('POST','/api/logout',{})}catch(e){}location.href='/login'}
@@ -647,6 +677,7 @@ document.addEventListener('change',async e=>{
   if(el.dataset.k){
     if(el.dataset.k==='start'&&el.value){const old=p.start;p.blocks=(p.blocks||[]).map(b=>b.start===old?{...b,start:el.value,end:toT(toM(el.value)+toM(b.end)-toM(b.start))}:b)}
     if(el.dataset.k==='email')p.email=el.value.trim();
+    else if(el.dataset.k==='rippling')p.rippling=el.value.trim();
     else if(el.dataset.k==='team')p.team=el.value;
     else if(el.value||el.dataset.k==='name')p[el.dataset.k]=el.dataset.k==='name'?(el.value.trim()||p.name):el.value;
   }else if(el.dataset.b){const i=+el.closest('.bl').dataset.i;if(el.value)p.blocks[i][el.dataset.b]=el.value}
